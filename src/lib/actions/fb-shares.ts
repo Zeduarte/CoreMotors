@@ -11,8 +11,6 @@ import {
   manualGroupKey,
   normalizeName,
   parseManualGroups,
-  SHARE_COUNTED,
-  SHARE_DAILY_LIMIT,
 } from "@/lib/fb-shares";
 import type { FbShareStatus } from "@/lib/supabase/database.types";
 
@@ -283,25 +281,6 @@ const attemptSchema = z.object({
     .max(5000)
     .transform((v) => v.slice(0, 1000) || null),
 });
-
-/**
- * Quantas partilhas ainda se podem fazer nesta conta nas próximas 24 horas
- * (máximo SHARE_DAILY_LIMIT), contadas na base de dados.
- */
-export async function shareQuota(accountId: string): Promise<SharesResult> {
-  await requireSection("partilhas");
-  if (!uuid.safeParse(accountId).success) return { ok: false, error: "Conta inválida." };
-  const supabase = await createClient();
-  const since = new Date(Date.now() - 24 * 3600_000).toISOString();
-  const { count, error } = await supabase
-    .from("fb_share_attempts")
-    .select("id", { count: "exact", head: true })
-    .eq("account_id", accountId)
-    .in("status", [...SHARE_COUNTED])
-    .gt("created_at", since);
-  if (error) return dbError("shareQuota", error.message, "Não foi possível ler o limite diário.");
-  return { ok: true, count: Math.max(0, SHARE_DAILY_LIMIT - (count ?? 0)) };
-}
 
 /** Grava o resultado de uma tentativa (o que a extensão disse). */
 export async function recordShareAttempt(input: {

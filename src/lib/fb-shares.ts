@@ -37,19 +37,14 @@ export type ShareResultStatus = Exclude<FbShareStatus, "reset"> | "attention";
 export const BLOCKING_STATUSES: readonly FbShareStatus[] = ["confirmed", "pending", "uncertain", "rate_limited"];
 
 /**
- * Partilhas em grupos por conta do Facebook, em 24 horas. Contam as que
- * chegaram a «Publicar» (publicadas, à espera de aprovação ou por confirmar).
+ * As partilhas que contam para «Hoje (24 h)»: as que chegaram a «Publicar»
+ * (publicadas, à espera de aprovação ou por confirmar). Não há limite diário.
  */
-export const SHARE_DAILY_LIMIT = 10;
 export const SHARE_COUNTED: readonly FbShareStatus[] = ["confirmed", "pending", "uncertain"];
 
 export function sharesInLastDay(attempts: readonly Pick<ShareAttempt, "status" | "created_at">[], now: Date): number {
   const since = now.getTime() - 24 * 3600_000;
   return attempts.filter((a) => SHARE_COUNTED.includes(a.status) && new Date(a.created_at).getTime() > since).length;
-}
-
-export function remainingShares(attempts: readonly Pick<ShareAttempt, "status" | "created_at">[], now: Date): number {
-  return Math.max(0, SHARE_DAILY_LIMIT - sharesInLastDay(attempts, now));
 }
 
 export const STATUS_LABEL: Record<FbShareStatus, string> = {

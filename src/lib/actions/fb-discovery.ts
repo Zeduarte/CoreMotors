@@ -4,16 +4,13 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { requireSection } from "@/lib/guard";
-import { cleanFoundGroups, cleanKeywords, isValidTime, JOIN_COUNTED, JOIN_DAILY_LIMIT } from "@/lib/fb-discovery";
-import { SHARE_DAILY_LIMIT } from "@/lib/fb-shares";
+import { cleanFoundGroups, cleanKeywords, isValidTime } from "@/lib/fb-discovery";
 import type { FbJoinStatus } from "@/lib/supabase/database.types";
 
 export interface DiscoveryResult {
   ok: boolean;
   error?: string;
   id?: string;
-  /** Adesões que ainda se podem fazer hoje nesta conta. */
-  remaining?: number;
 }
 
 const PATH = "/admin/partilhas";
@@ -66,25 +63,6 @@ export async function deleteCategory(id: string): Promise<DiscoveryResult> {
 // ---------------------------------------------------------------------------
 // Adesões
 // ---------------------------------------------------------------------------
-
-/**
- * Quantas adesões ainda se podem fazer nesta conta nas próximas 24 horas,
- * contadas na base de dados (vale mesmo com a página aberta em dois sítios).
- */
-export async function joinQuota(accountId: string): Promise<DiscoveryResult> {
-  await requireSection("partilhas");
-  if (!uuid.safeParse(accountId).success) return { ok: false, error: "Conta inválida." };
-  const supabase = await createClient();
-  const since = new Date(Date.now() - 24 * 3600_000).toISOString();
-  const { count, error } = await supabase
-    .from("fb_group_joins")
-    .select("id", { count: "exact", head: true })
-    .eq("account_id", accountId)
-    .in("status", [...JOIN_COUNTED])
-    .gt("created_at", since);
-  if (error) return dbError("joinQuota", error.message, "Não foi possível ler o limite diário.");
-  return { ok: true, remaining: Math.max(0, JOIN_DAILY_LIMIT - (count ?? 0)) };
-}
 
 /**
  * Uma conta nova do Facebook ainda não está em grupos nenhuns, por isso não se
@@ -172,13 +150,7 @@ const scheduleSchema = z
     atTime: z.string().refine(isValidTime, "Hora inválida (HH:MM)"),
   })
   .refine((s) => s.kind === "share" || s.categoryId !== null, { message: "Escolha a categoria a procurar." })
-  .refine((s) => s.kind === "join" || s.adId !== null, { message: "Escolha o anúncio a partilhar." })
-  .refine((s) => s.kind === "share" || s.count <= JOIN_DAILY_LIMIT, {
-    message: `No máximo ${JOIN_DAILY_LIMIT} grupos por dia em cada conta (para o Facebook não bloquear as adesões).`,
-  })
-  .refine((s) => s.kind === "join" || s.count <= SHARE_DAILY_LIMIT, {
-    message: `No máximo ${SHARE_DAILY_LIMIT} partilhas em grupos por dia em cada conta.`,
-  });
+  .refine((s) => s.kind === "join" || s.adId !== null, { message: "Escolha o anúncio a partilhar." });
 
 export async function createSchedule(input: z.input<typeof scheduleSchema>): Promise<DiscoveryResult> {
   await requireSection("partilhas");

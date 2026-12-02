@@ -2,7 +2,7 @@
  * Partilhas · procurar grupos novos: as regras, sem React nem base de dados.
  *
  * - As palavras-chave das categorias e que grupos lhes correspondem.
- * - O limite diário de adesões a grupos por conta do Facebook.
+ * - Quantas adesões se fizeram nas últimas 24 horas e o que é recomendado (não há limites).
  * - Que resultados da pesquisa do Facebook se tentam (sem repetir grupos).
  * - Os horários automáticos.
  */
@@ -10,18 +10,21 @@ import { groupCategory, groupKeyFromUrl, normalizeName } from "@/lib/fb-shares";
 import type { FbGroupJoinRow, FbJoinStatus } from "@/lib/supabase/database.types";
 
 /**
- * Adesões a grupos por conta do Facebook, em 24 horas. A Meta não publica um
- * limite; os relatos mais citados falam de bloqueios temporários (cerca de uma
- * semana sem poder aderir) a partir de ~10 grupos por dia. Fica 10 − 5 = 5,
- * com margem, contando os que entraram e os pedidos enviados.
+ * Adesões recomendadas por conta do Facebook, em 24 horas. É só uma indicação:
+ * não há limite. A Meta não publica um limite; os relatos mais citados falam de
+ * bloqueios temporários (cerca de uma semana sem poder aderir) a partir de
+ * ~10 grupos por dia. Recomenda-se 5, com margem, contando os que entraram e os
+ * pedidos enviados.
  */
-export const JOIN_DAILY_LIMIT = 5;
+export const JOIN_RECOMMENDED_PER_DAY = 5;
 
-/** Intervalo entre adesões: um mínimo, mais um acaso (não parecer um robô). */
-export const JOIN_GAP_MIN_SECONDS = 90;
-export const JOIN_GAP_JITTER_SECONDS = 90;
+/** Intervalo recomendado entre adesões, em segundos (o valor inicial; pode pôr-se qualquer um, até 0). */
+export const JOIN_RECOMMENDED_GAP_SECONDS = 90;
 
-/** Estados que contam para o limite diário (o Facebook registou um pedido). */
+/** Resultados lidos por palavra-chave na pesquisa (o máximo que a extensão aceita). */
+export const SEARCH_MAX_RESULTS = 200;
+
+/** Estados que contam para «Hoje (24 h)» (o Facebook registou um pedido). */
 export const JOIN_COUNTED: readonly FbJoinStatus[] = ["joined", "requested"];
 
 /** Grupos que não se voltam a tentar nesta conta. */
@@ -66,14 +69,10 @@ export function matchesKeywords(name: string, keywords: readonly string[]): bool
   return matchedKeyword(name, keywords) !== null;
 }
 
-/** Quantas adesões contam para o limite nas últimas 24 horas. */
+/** Quantas adesões se fizeram nas últimas 24 horas (só para mostrar). */
 export function joinsInLastDay(joins: readonly Pick<FbGroupJoinRow, "status" | "created_at">[], now: Date): number {
   const since = now.getTime() - 24 * 3600_000;
   return joins.filter((j) => JOIN_COUNTED.includes(j.status) && new Date(j.created_at).getTime() > since).length;
-}
-
-export function remainingJoins(joins: readonly Pick<FbGroupJoinRow, "status" | "created_at">[], now: Date): number {
-  return Math.max(0, JOIN_DAILY_LIMIT - joinsInLastDay(joins, now));
 }
 
 /** Os grupos já tratados nesta conta (não se voltam a tentar). */

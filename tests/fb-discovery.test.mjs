@@ -25,8 +25,12 @@ test('o nome do grupo tem uma palavra-chave (sem acentos, no início das palavra
   assert.equal(d.matchesKeywords('Amigos de Fafe', kw), false);
 });
 
-test('limite diário: 5 por conta em 24 h, só entradas e pedidos contam', () => {
-  assert.equal(d.JOIN_DAILY_LIMIT, 5);
+test('adesões: sem limite diário, só o recomendado (5 por dia, 90 s); «Hoje» conta só entradas e pedidos', () => {
+  assert.equal(d.JOIN_DAILY_LIMIT, undefined, 'não há limite diário de adesões');
+  assert.equal(d.remainingJoins, undefined);
+  assert.equal(d.JOIN_RECOMMENDED_PER_DAY, 5);
+  assert.equal(d.JOIN_RECOMMENDED_GAP_SECONDS, 90);
+  assert.equal(d.SEARCH_MAX_RESULTS, 200, 'a pesquisa lê o máximo que a extensão aceita');
   const now = new Date('2026-11-23T18:00:00Z');
   const at = (h) => new Date(now.getTime() - h * 3600_000).toISOString();
   const joins = [
@@ -37,8 +41,7 @@ test('limite diário: 5 por conta em 24 h, só entradas e pedidos contam', () =>
     { status: 'joined', created_at: at(30) }, // ontem: já não conta
   ];
   assert.equal(d.joinsInLastDay(joins, now), 2);
-  assert.equal(d.remainingJoins(joins, now), 3);
-  assert.equal(d.remainingJoins(Array.from({ length: 7 }, () => ({ status: 'joined', created_at: at(1) })), now), 0);
+  assert.equal(d.joinsInLastDay(Array.from({ length: 12 }, () => ({ status: 'joined', created_at: at(1) })), now), 12);
 });
 
 test('candidatos: pode aderir, tem a palavra, não é de outros artigos nem já tratado', () => {
@@ -227,9 +230,10 @@ await test('extensão: guarda os horários de sites autorizados e abre a página
   assert.equal(ext.opened.length, 1);
 });
 
-test('limite de partilhas: 10 por conta em 24 h, só as que chegaram a Publicar', () => {
+test('partilhas: sem limite diário; «Hoje (24 h)» conta só as que chegaram a Publicar', () => {
   const s = load('src/lib/fb-shares.ts');
-  assert.equal(s.SHARE_DAILY_LIMIT, 10);
+  assert.equal(s.SHARE_DAILY_LIMIT, undefined, 'não há limite diário de partilhas');
+  assert.equal(s.remainingShares, undefined);
   const now = new Date('2026-11-23T18:00:00Z');
   const at = (h) => new Date(now.getTime() - h * 3600_000).toISOString();
   const attempts = [
@@ -241,8 +245,7 @@ test('limite de partilhas: 10 por conta em 24 h, só as que chegaram a Publicar'
     { status: 'confirmed', created_at: at(25) },
   ];
   assert.equal(s.sharesInLastDay(attempts, now), 8);
-  assert.equal(s.remainingShares(attempts, now), 2);
-  assert.equal(s.remainingShares([...attempts, ...attempts], now), 0);
+  assert.equal(s.sharesInLastDay([...attempts, ...attempts], now), 16, 'passa de 10 sem problema');
 });
 
 await test('extensão: lê o nome da conta do Facebook (só se for a conta aberta) e guarda-o', async () => {
