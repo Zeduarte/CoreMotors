@@ -261,3 +261,14 @@ suas contas e o seu histórico (RLS, nem o administrador).
 Os cliques no Facebook são feitos pela extensão no browser de cada um: o
 servidor nunca recebe palavras-passe nem sessões. A página tem de ficar aberta
 enquanto publica.
+
+## Conector do Claude (MCP)
+
+O backoffice tem um servidor MCP em `https://<domínio>/mcp` com 96 ferramentas: viaturas, fotos,
+anúncios, contactos, visitas, gastos, oficina, horas, integrações e relatórios. Adicionado ao Claude
+como *custom connector* (Settings → Connectors → Add custom connector), o Claude trabalha com as
+permissões de quem entra. Basta definir `MCP_OAUTH_SECRET` no Netlify (32+ caracteres). Sem essa
+variável o `/mcp` fica desligado e o resto do site não muda.
+
+Inventário, configuração, testes com o MCP Inspector e a referência de todas as ferramentas e
+parâmetros: **[docs/MCP.md](docs/MCP.md)**.

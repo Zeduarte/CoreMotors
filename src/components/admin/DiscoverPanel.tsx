@@ -1,7 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { JOIN_DAILY_LIMIT, JOIN_STATUS_LABEL, type FoundGroup } from "@/lib/fb-discovery";
+import {
+  JOIN_RECOMMENDED_GAP_SECONDS,
+  JOIN_RECOMMENDED_PER_DAY,
+  JOIN_STATUS_LABEL,
+  type FoundGroup,
+} from "@/lib/fb-discovery";
 import type { FbCategoryRow, FbGroupJoinRow, FbGroupRow, FbJoinStatus } from "@/lib/supabase/database.types";
 
 const JOIN_STYLE: Record<FbJoinStatus | "accepted", string> = {
@@ -35,14 +40,17 @@ export interface FoundRow extends FoundGroup {
 
 /**
  * Separador «Procurar grupos»: procurar grupos novos no Facebook pelas
- * palavras-chave de uma categoria e pedir adesão, dentro do limite diário.
+ * palavras-chave de uma categoria e pedir adesão. Não há limites: só se mostra
+ * o que é recomendado (quantas por dia e o intervalo entre grupos).
  * Os cliques são feitos pela extensão; aqui só se escolhe e se vê o resultado.
  */
 export function DiscoverPanel({
   categories,
   joins,
   groups,
-  remaining,
+  joinsToday,
+  joinGap,
+  onJoinGapChange,
   busy,
   canUse,
   running,
@@ -59,7 +67,11 @@ export function DiscoverPanel({
   categories: FbCategoryRow[];
   joins: FbGroupJoinRow[];
   groups: FbGroupRow[];
-  remaining: number;
+  /** Adesões nas últimas 24 horas (só para mostrar; não há limite). */
+  joinsToday: number;
+  /** Segundos entre adesões (o recomendado é JOIN_RECOMMENDED_GAP_SECONDS). */
+  joinGap: number;
+  onJoinGapChange: (seconds: number) => void;
   busy: boolean;
   canUse: boolean;
   running: boolean;
@@ -74,12 +86,12 @@ export function DiscoverPanel({
   onGoToCategories: () => void;
 }) {
   const [categoryId, setCategoryId] = useState(categories[0]?.id ?? "");
-  const [count, setCount] = useState(Math.max(1, Math.min(JOIN_DAILY_LIMIT, remaining || JOIN_DAILY_LIMIT)));
+  const [count, setCount] = useState(Math.max(1, JOIN_RECOMMENDED_PER_DAY - joinsToday));
   const [publicOnly, setPublicOnly] = useState(false);
   const category = categories.find((c) => c.id === categoryId) ?? categories[0] ?? null;
   const memberKeys = new Set(groups.filter((g) => g.position !== null).map((g) => g.group_key.toLowerCase()));
-  const used = JOIN_DAILY_LIMIT - remaining;
-  const howMany = Math.max(1, Math.min(count, remaining || 1));
+  const howMany = Math.max(1, count);
+  const aboveRecommended = joinsToday + howMany > JOIN_RECOMMENDED_PER_DAY;
   const categoryName = new Map(categories.map((c) => [c.id, c.name]));
 
   if (!categories.length)
@@ -134,13 +146,15 @@ export function DiscoverPanel({
           <div className="grid grid-cols-2 gap-3 text-center">
             <div className="rounded-xl border border-white/10 p-3">
               <p className="text-xs uppercase tracking-wider text-paper/50">Hoje (24 h)</p>
-              <p className="mt-1 text-xl font-semibold text-paper">
-                {used} de {JOIN_DAILY_LIMIT}
+              <p
+                className={`mt-1 text-xl font-semibold ${joinsToday > JOIN_RECOMMENDED_PER_DAY ? "text-amber-300" : "text-paper"}`}
+              >
+                {joinsToday}
               </p>
             </div>
             <div className="rounded-xl border border-white/10 p-3">
-              <p className="text-xs uppercase tracking-wider text-paper/50">Ainda pode</p>
-              <p className={`mt-1 text-xl font-semibold ${remaining ? "text-paper" : "text-red-300"}`}>{remaining}</p>
+              <p className="text-xs uppercase tracking-wider text-paper/50">Recomendado</p>
+              <p className="mt-1 text-xl font-semibold text-paper">{JOIN_RECOMMENDED_PER_DAY} por dia</p>
             </div>
           </div>
           <label className="flex items-center gap-3 text-sm text-paper/70">
@@ -148,14 +162,35 @@ export function DiscoverPanel({
             <input
               type="number"
               min={1}
-              max={JOIN_DAILY_LIMIT}
               value={count}
               disabled={busy}
-              onChange={(e) => setCount(Math.min(JOIN_DAILY_LIMIT, Math.max(1, Number(e.target.value) || 1)))}
+              onChange={(e) => setCount(Math.max(1, Math.round(Number(e.target.value)) || 1))}
               className="field h-10 !w-20"
             />
             grupos agora
           </label>
+          <label className="flex flex-wrap items-center gap-3 text-sm text-paper/70">
+            Intervalo entre grupos
+            <input
+              type="number"
+              min={0}
+              value={joinGap}
+              disabled={busy}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                onJoinGapChange(e.target.value === "" || !Number.isFinite(v) ? 0 : Math.max(0, Math.round(v)));
+              }}
+              className="field h-10 !w-24"
+            />
+            segundos
+            <span className="text-xs text-paper/40">(recomendado: {JOIN_RECOMMENDED_GAP_SECONDS} s ou mais)</span>
+          </label>
+          {aboveRecommended && (
+            <p className="text-xs text-amber-300/90">
+              Acima do recomendado ({JOIN_RECOMMENDED_PER_DAY} por dia, contando as {joinsToday} de hoje): o Facebook pode
+              bloquear as adesões desta conta durante alguns dias.
+            </p>
+          )}
           <label className="flex items-center gap-2 text-sm text-paper/70">
             <input type="checkbox" checked={publicOnly} disabled={busy} onChange={(e) => setPublicOnly(e.target.checked)} />
             Só grupos públicos (entram logo; os privados ficam à espera dos administradores)
@@ -170,7 +205,7 @@ export function DiscoverPanel({
                 <button
                   type="button"
                   className="btn-primary"
-                  disabled={!category || !canUse || busy || remaining === 0}
+                  disabled={!category || !canUse || busy}
                   onClick={() => category && onRun(category.id, howMany, publicOnly)}
                 >
                   Procurar e aderir ({howMany})
@@ -192,9 +227,10 @@ export function DiscoverPanel({
             </p>
           )}
           <p className="text-xs text-paper/40">
-            No máximo {JOIN_DAILY_LIMIT} adesões por dia em cada conta, espaçadas por alguns minutos. A Meta não publica um limite,
-            mas há muitos relatos de bloqueios de uma semana a partir de cerca de 10 grupos por dia; fica uma margem de 5. Os
-            grupos com perguntas ficam marcados para responder no Facebook: a extensão não responde nem aceita regras por si.
+            Recomendado: até {JOIN_RECOMMENDED_PER_DAY} adesões por dia em cada conta, com {JOIN_RECOMMENDED_GAP_SECONDS} s ou
+            mais entre grupos. Não há limite: a Meta não publica um, mas há muitos relatos de bloqueios de uma semana a partir
+            de cerca de 10 grupos por dia. Os grupos com perguntas ficam marcados para responder no Facebook: a extensão não
+            responde nem aceita regras por si.
           </p>
           {log}
         </div>
@@ -226,7 +262,7 @@ export function DiscoverPanel({
                     <button
                       type="button"
                       className="btn-ghost h-8 shrink-0 px-3 text-xs"
-                      disabled={!canUse || busy || remaining === 0 || !category}
+                      disabled={!canUse || busy || !category}
                       onClick={() => category && onJoinOne(g, category.id)}
                     >
                       Aderir

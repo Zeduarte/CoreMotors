@@ -16,15 +16,13 @@ import {
   saveScannedGroups,
   setGroupInclude,
   setGroupsInclude,
-  shareQuota,
   unbindFbAccount,
 } from "@/lib/actions/fb-shares";
 import {
   GROUP_CATEGORIES,
   GROUP_CATEGORY_LABEL,
-  SHARE_DAILY_LIMIT,
   STATUS_LABEL,
-  remainingShares,
+  sharesInLastDay,
   buildQueue,
   groupCategory,
   isIncluded,
@@ -45,19 +43,18 @@ import {
   extensionShare,
   type JoinOneResult,
 } from "@/lib/fb-extension";
-import { bindAccountIfNew, joinQuota, markScheduleRun, recordGroupJoin } from "@/lib/actions/fb-discovery";
+import { bindAccountIfNew, markScheduleRun, recordGroupJoin } from "@/lib/actions/fb-discovery";
 import {
   JOIN_COUNTED,
-  JOIN_DAILY_LIMIT,
-  JOIN_GAP_JITTER_SECONDS,
-  JOIN_GAP_MIN_SECONDS,
+  JOIN_RECOMMENDED_GAP_SECONDS,
   JOIN_STATUS_LABEL,
+  SEARCH_MAX_RESULTS,
   cleanFoundGroups,
   describeSchedule,
   doneJoinKeys,
+  joinsInLastDay,
   matchesKeywords,
   pickJoinCandidates,
-  remainingJoins,
   type FoundGroup,
 } from "@/lib/fb-discovery";
 import { DiscoverPanel, type FoundRow } from "@/components/admin/DiscoverPanel";
@@ -135,14 +132,29 @@ function Badge({ status, label }: { status: FbShareStatus | ShareResultStatus | 
   );
 }
 
-function readInterval(): number {
+/** Segundos entre grupos: sem mínimo nem máximo (0 = logo a seguir). */
+function cleanInterval(value: unknown): number | null {
+  if (value === null || value === "") return null;
+  const v = Number(value);
+  return Number.isFinite(v) ? Math.max(0, Math.round(v)) : null;
+}
+
+function readInterval(key: string, fallback: number): number {
   try {
-    const v = Number(window.localStorage.getItem("partilhas:intervalo"));
-    return Number.isFinite(v) && v >= 5 ? v : 30;
+    return cleanInterval(window.localStorage.getItem(key)) ?? fallback;
   } catch {
-    return 30;
+    return fallback;
   }
 }
+
+function saveInterval(key: string, value: number) {
+  try {
+    window.localStorage.setItem(key, String(value));
+  } catch {}
+}
+
+const SHARE_INTERVAL_KEY = "partilhas:intervalo";
+const JOIN_INTERVAL_KEY = "partilhas:intervalo-adesoes";
 
 export function SharesPanel({
   accounts,
@@ -227,12 +239,16 @@ export function SharesPanel({
   const [shareCategoryId, setShareCategoryId] = useState("");
   const [shareMax, setShareMax] = useState(0); // 0 = todos
   const shareCategory = categories.find((c) => c.id === shareCategoryId) ?? null;
-  // No máximo SHARE_DAILY_LIMIT partilhas por conta em 24 horas.
-  const sharesLeft = useMemo(() => remainingShares(attempts, new Date()), [attempts]);
-  const shareList = useMemo(() => {
-    const list = shareCategory ? queue.filter((g) => matchesKeywords(g.name, shareCategory.keywords)) : queue;
-    return list.slice(0, Math.min(shareMax > 0 ? shareMax : Infinity, sharesLeft));
-  }, [queue, shareCategory, shareMax, sharesLeft]);
+  // Sem limite diário: só se mostra quantas partilhas se fizeram nas últimas 24 horas.
+  const sharesToday = useMemo(() => sharesInLastDay(attempts, new Date()), [attempts]);
+  const shareFiltered = useMemo(
+    () => (shareCategory ? queue.filter((g) => matchesKeywords(g.name, shareCategory.keywords)) : queue),
+    [queue, shareCategory],
+  );
+  const shareList = useMemo(
+    () => (shareMax > 0 ? shareFiltered.slice(0, shareMax) : shareFiltered),
+    [shareFiltered, shareMax],
+  );
 
   const [tab, setTab] = useState<PanelTab>("share");
 
@@ -245,12 +261,19 @@ export function SharesPanel({
   const [log, setLog] = useState<LogLine[]>([]);
   const [interval, setIntervalSec] = useState(30);
   const stopRef = useRef(false);
-  useEffect(() => setIntervalSec(readInterval()), []);
+  useEffect(() => setIntervalSec(readInterval(SHARE_INTERVAL_KEY, 30)), []);
 
   const [joining, setJoining] = useState(false);
   const [joinStatus, setJoinStatus] = useState<string | null>(null);
   const [found, setFound] = useState<FoundRow[]>([]);
-  const remaining = useMemo(() => remainingJoins(joins, new Date()), [joins]);
+  // Sem limite diário de adesões: só se mostra quantas se fizeram nas últimas 24 horas.
+  const joinsToday = useMemo(() => joinsInLastDay(joins, new Date()), [joins]);
+  const [joinGap, setJoinGapState] = useState(JOIN_RECOMMENDED_GAP_SECONDS);
+  useEffect(() => setJoinGapState(readInterval(JOIN_INTERVAL_KEY, JOIN_RECOMMENDED_GAP_SECONDS)), []);
+  const setJoinGap = (v: number) => {
+    setJoinGapState(v);
+    saveInterval(JOIN_INTERVAL_KEY, v);
+  };
 
   const busy = running || scanning || joining;
   useEffect(() => {
@@ -313,13 +336,8 @@ export function SharesPanel({
 
   async function runQueue(opts?: { ad: FbShareAdRow; list: FbGroupRow[] }) {
     const theAd = opts?.ad ?? ad;
-    let list = [...(opts?.list ?? shareList)];
+    const list = [...(opts?.list ?? shareList)];
     if (!account || !theAd || !list.length) return;
-    const quota = await shareQuota(account.id);
-    if (!quota.ok) return void addLog("—", "attention", quota.error ?? "Não foi possível ler o limite diário.");
-    if (!quota.count)
-      return void addLog("—", "info", `Esta conta já fez ${SHARE_DAILY_LIMIT} partilhas nas últimas 24 horas. Tente mais tarde.`);
-    list = list.slice(0, quota.count);
     stopRef.current = false;
     setRunning(true);
     setProgress({ done: 0, total: list.length });
@@ -467,13 +485,9 @@ export function SharesPanel({
     stopRef.current = false;
     setJoining(true);
     let done = 0;
+    const left = Math.max(1, count);
     try {
       if (!(await ensureFacebook())) return;
-      const quota = await joinQuota(account.id);
-      if (!quota.ok) return void addLog("—", "attention", quota.error ?? "Não foi possível ler o limite diário.");
-      const left = Math.min(count, quota.remaining ?? 0);
-      if (!left)
-        return void addLog("—", "info", `Esta conta já chegou às ${JOIN_DAILY_LIMIT} adesões das últimas 24 horas. Tente amanhã.`);
       addLog("—", "info", `A procurar grupos de «${category.name}» para aderir a ${left}.`);
       setFound([]);
       const skip = skipKeys();
@@ -483,7 +497,7 @@ export function SharesPanel({
         setJoinStatus(`A pesquisar «${keyword}» no Facebook…`);
         let rows: FoundRow[];
         try {
-          const res = await extensionSearchGroups(keyword, 30);
+          const res = await extensionSearchGroups(keyword, SEARCH_MAX_RESULTS);
           rows = toRows(cleanFoundGroups(res.groups), keyword, category, skip, publicOnly);
         } catch (e) {
           addLog("—", "attention", e instanceof Error ? e.message : "A pesquisa falhou.");
@@ -493,10 +507,9 @@ export function SharesPanel({
         for (const g of rows.filter((r) => r.candidate)) {
           if (done >= left || stopRef.current) break outer;
           if (skip.has(g.key)) continue; // apareceu noutra palavra-chave
-          if (!first) {
-            const gap = JOIN_GAP_MIN_SECONDS + Math.round(Math.random() * JOIN_GAP_JITTER_SECONDS);
-            setJoinStatus(`Próxima adesão dentro de pouco (${gap} s entre grupos)…`);
-            await wait(gap);
+          if (!first && joinGap > 0) {
+            setJoinStatus(`Próxima adesão dentro de pouco (${joinGap} s entre grupos)…`);
+            await wait(joinGap);
             if (stopRef.current) break outer;
           }
           first = false;
@@ -535,7 +548,7 @@ export function SharesPanel({
       for (const keyword of category.keywords) {
         setJoinStatus(`A pesquisar «${keyword}» no Facebook…`);
         try {
-          const res = await extensionSearchGroups(keyword, 30);
+          const res = await extensionSearchGroups(keyword, SEARCH_MAX_RESULTS);
           const rows = toRows(cleanFoundGroups(res.groups), keyword, category, skip, false);
           setFound((prev) => mergeRows(prev, rows));
         } catch (e) {
@@ -553,9 +566,6 @@ export function SharesPanel({
     if (!account) return;
     setJoining(true);
     try {
-      const quota = await joinQuota(account.id);
-      if (!quota.ok) return void toast.error(quota.error ?? "Não foi possível ler o limite diário.");
-      if (!quota.remaining) return void toast.error(`Esta conta já chegou às ${JOIN_DAILY_LIMIT} adesões das últimas 24 horas.`);
       await joinOneInternal(row, categoryId);
     } finally {
       setJoining(false);
@@ -801,7 +811,9 @@ export function SharesPanel({
               categories={categories}
               joins={joins}
               groups={groups}
-              remaining={remaining}
+              joinsToday={joinsToday}
+              joinGap={joinGap}
+              onJoinGapChange={setJoinGap}
               busy={busy || pending}
               canUse={canUseExtension}
               running={joining}
@@ -844,7 +856,7 @@ export function SharesPanel({
                 {[
                   ["Grupos", listed.length],
                   ["Desta vez", shareList.length],
-                  ["Hoje (24 h)", `${SHARE_DAILY_LIMIT - sharesLeft} de ${SHARE_DAILY_LIMIT}`],
+                  ["Hoje (24 h)", sharesToday],
                 ].map(([label, value]) => (
                   <div key={label} className="rounded-xl border border-white/10 p-3">
                     <p className="text-xs uppercase tracking-wider text-paper/50">{label}</p>
@@ -877,8 +889,8 @@ export function SharesPanel({
                     disabled={running}
                     onChange={(e) => setShareMax(Number(e.target.value))}
                   >
-                    <option value={0}>O máximo (até {SHARE_DAILY_LIMIT} por dia)</option>
-                    {[1, 2, 3, 5, 8, 10].map((n) => (
+                    <option value={0}>Todos ({shareFiltered.length})</option>
+                    {[1, 2, 3, 5, 8, 10, 15, 20, 30, 50].filter((n) => n < shareFiltered.length).map((n) => (
                       <option key={n} value={n}>
                         {n} grupo{n === 1 ? "" : "s"}
                       </option>
@@ -899,16 +911,13 @@ export function SharesPanel({
                 Intervalo entre grupos
                 <input
                   type="number"
-                  min={5}
-                  max={600}
+                  min={0}
                   value={interval}
                   disabled={running}
                   onChange={(e) => {
-                    const v = Math.min(600, Math.max(5, Number(e.target.value) || 30));
+                    const v = cleanInterval(e.target.value) ?? 0;
                     setIntervalSec(v);
-                    try {
-                      window.localStorage.setItem("partilhas:intervalo", String(v));
-                    } catch {}
+                    saveInterval(SHARE_INTERVAL_KEY, v);
                   }}
                   className="field h-10 !w-24"
                 />

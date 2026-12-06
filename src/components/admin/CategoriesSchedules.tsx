@@ -8,9 +8,12 @@ import {
   saveCategory,
   setScheduleEnabled,
 } from "@/lib/actions/fb-discovery";
-import { describeSchedule, JOIN_DAILY_LIMIT, WEEKDAY_SHORT } from "@/lib/fb-discovery";
-import { SHARE_DAILY_LIMIT, normalizeName } from "@/lib/fb-shares";
+import { describeSchedule, JOIN_RECOMMENDED_PER_DAY, WEEKDAY_SHORT } from "@/lib/fb-discovery";
+import { normalizeName } from "@/lib/fb-shares";
 import type { FbAccountRow, FbCategoryRow, FbScheduleKind, FbScheduleRow, FbShareAdRow } from "@/lib/supabase/database.types";
+
+/** O máximo de grupos num horário (limite da coluna na base de dados), não um limite diário. */
+const SCHEDULE_MAX_COUNT = 100;
 
 type Act = (fn: () => Promise<{ ok: boolean; error?: string }>, success?: string, after?: () => void) => void;
 
@@ -234,7 +237,6 @@ function SchedulesCard({
   const [atTime, setAtTime] = useState("18:00");
   const categoryName = new Map(categories.map((c) => [c.id, c.name]));
   const adTitle = new Map(ads.map((a) => [a.id, a.title]));
-  const maxCount = kind === "join" ? JOIN_DAILY_LIMIT : SHARE_DAILY_LIMIT;
   const effectiveCategory = categoryId || (kind === "join" ? (categories[0]?.id ?? "") : "");
 
   const label = (s: FbScheduleRow) => {
@@ -302,7 +304,7 @@ function SchedulesCard({
                 kind,
                 categoryId: effectiveCategory || null,
                 adId: kind === "share" ? adId || null : null,
-                count: Math.min(count, maxCount),
+                count: Math.min(count, SCHEDULE_MAX_COUNT),
                 weekdays,
                 atTime,
               }),
@@ -326,7 +328,6 @@ function SchedulesCard({
               onClick={() => {
                 setKind(k);
                 setCategoryId("");
-                setCount((c) => Math.min(c, k === "join" ? JOIN_DAILY_LIMIT : SHARE_DAILY_LIMIT));
               }}
               className={`rounded-full px-3 py-1.5 text-xs ${kind === k ? "bg-accent text-ink" : "bg-white/10 text-paper/70 hover:bg-white/15"}`}
             >
@@ -367,13 +368,17 @@ function SchedulesCard({
           <input
             type="number"
             min={1}
-            max={maxCount}
+            max={SCHEDULE_MAX_COUNT}
             value={count}
-            onChange={(e) => setCount(Math.min(maxCount, Math.max(1, Number(e.target.value) || 1)))}
+            onChange={(e) => setCount(Math.min(SCHEDULE_MAX_COUNT, Math.max(1, Math.round(Number(e.target.value)) || 1)))}
             className="field h-10 !w-20"
           />
           grupos
-<span className="text-xs text-paper/40">(máx. {maxCount} por dia)</span>
+          {kind === "join" && (
+            <span className={`text-xs ${count > JOIN_RECOMMENDED_PER_DAY ? "text-amber-300/90" : "text-paper/40"}`}>
+              (recomendado: até {JOIN_RECOMMENDED_PER_DAY} por dia)
+            </span>
+          )}
         </label>
 
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Dias da semana">
