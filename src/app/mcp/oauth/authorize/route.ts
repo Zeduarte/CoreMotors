@@ -25,7 +25,10 @@ const PAGE_HEADERS = {
   "Content-Type": "text/html; charset=utf-8",
   "Cache-Control": "no-store",
   "X-Frame-Options": "DENY",
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  // Sem `form-action`: o Chrome aplica-o também ao 303 de volta para o cliente
+  // (claude.ai), e o login ficava parado depois de «Autorizar». A página não tem
+  // scripts e tudo o que mostra é escapado.
+  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
   "Referrer-Policy": "no-referrer",
 };
 
@@ -76,7 +79,7 @@ async function form(p: AuthParams, clientName: string, error?: string, username 
 <ul><li>Vai poder ver e alterar o que a sua conta pode ver e alterar.</li><li>Pode desligar a qualquer momento nas definições de conectores do Claude.</li></ul>
 ${error ? `<div class="err" role="alert">${esc(error)}</div>` : ""}
 <form method="post" autocomplete="on">${hidden}
-<label for="u">Nome de utilizador</label><input id="u" name="username" autocomplete="username" required value="${esc(username)}">
+<label for="u">Nome de utilizador</label><input id="u" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required value="${esc(username)}">
 <label for="p">Palavra-passe</label><input id="p" name="password" type="password" autocomplete="current-password" required>
 <button type="submit">Autorizar</button></form>`,
     error ? 401 : 200,
