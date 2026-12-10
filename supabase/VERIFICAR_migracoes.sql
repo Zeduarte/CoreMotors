@@ -1,4 +1,4 @@
--- Que migrações já estão aplicadas nesta base de dados? (0001 → 0058)
+-- Que migrações já estão aplicadas nesta base de dados? (0001 → 0059)
 --
 -- Cole isto no Supabase → SQL Editor e carregue em Run. Cada linha diz se a
 -- migração está aplicada, pela presença de algo que só ela cria; a última
@@ -178,7 +178,13 @@ with m(migracao, aplicada) as (values
     and to_regprocedure('public.setup_owner(text,text)') is not null),
   ('0058_fb_post_url',
     exists (select 1 from information_schema.columns
-            where table_schema = 'public' and table_name = 'fb_share_attempts' and column_name = 'post_url'))
+            where table_schema = 'public' and table_name = 'fb_share_attempts' and column_name = 'post_url')),
+  -- Num projeto Supabase novo as tabelas nascem sem SELECT para ninguém
+  -- (42501: permission denied for table profiles).
+  ('0059_grants_projeto_novo',
+    has_table_privilege('authenticated', 'public.leads', 'SELECT')
+    and has_table_privilege('service_role', 'public.cars', 'SELECT')
+    and has_column_privilege('authenticated', 'public.cars', 'price', 'SELECT'))
 )
 select migracao, estado from (
   select migracao, case when aplicada then 'aplicada' else 'FALTA' end as estado
