@@ -81,7 +81,9 @@ test('a fila: pela ordem do Facebook, sem os excluídos, os que saíram e os já
     { group_id: 'g1', ad_id: 'outro', status: 'confirmed', created_at: '2026-11-01T10:00:00Z' },
   ];
   assert.deepEqual(fb.buildQueue(groups, attempts, car).map((g) => g.id), ['g1', 'g3', 'g4', 'g8']);
-  for (const s of ['confirmed', 'pending', 'uncertain', 'rate_limited']) assert.equal(fb.isBlocked(s), true, s);
+  for (const s of ['confirmed', 'pending']) assert.equal(fb.isBlocked(s), true, s);
+  // Mais vale publicar duas vezes do que nenhuma: estes voltam a ser tentados.
+  for (const s of ['uncertain', 'rate_limited', 'failed', 'reset']) assert.equal(fb.isBlocked(s), false, s);
   for (const s of ['failed', 'reset', undefined]) assert.equal(fb.isBlocked(s), false, String(s));
 });
 

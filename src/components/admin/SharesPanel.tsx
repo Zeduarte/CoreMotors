@@ -342,8 +342,9 @@ export function SharesPanel({
     setRunning(true);
     setProgress({ done: 0, total: list.length });
     addLog("—", "info", `A partilhar «${theAd.title}» em ${list.length} grupo(s), um de cada vez.`);
-    // «Por confirmar» seguidos: o primeiro deixa a fila seguir; o segundo pára-a.
-    let uncertainInARow = 0;
+    // Os «Por confirmar» voltam a ser tentados uma vez, no fim desta volta
+    // (mais vale publicar duas vezes do que nenhuma).
+    const firstRound = list.length;
     try {
       for (let i = 0; i < list.length; i++) {
         if (stopRef.current) {
@@ -392,14 +393,17 @@ export function SharesPanel({
         // sozinho, por isso a fila pode seguir. Dois seguidos já é sinal de
         // que algo mudou no Facebook: aí pára.
         const uncertain = res.status === "uncertain";
-        uncertainInARow = uncertain ? uncertainInARow + 1 : 0;
-        const keepGoing = uncertain && uncertainInARow < 2 && i < list.length - 1;
+        const again = uncertain && i < firstRound;
+        if (again) {
+          list.push(g);
+        }
         const reason = uncertain
-          ? `${res.reason.replace(/\s*A fila parou\.?$/, "")} ${keepGoing ? "Fica «Por confirmar»; a fila segue (pára se voltar a acontecer)." : "A fila parou: dois grupos seguidos sem confirmação."}`
+          ? `${res.reason.replace(/\s*A fila parou\.?$/, "")} ${again ? "A fila segue; volto a tentar este grupo no fim." : "Já foi tentado duas vezes: fica «Por confirmar» (volta a ser tentado na próxima vez)."}`
           : res.reason;
         addLog(g.name, res.status, res.postUrl ? `${reason} ${res.postUrl}` : reason);
         setProgress({ done: i + 1, total: list.length });
-        if (res.status === "attention" || (res.stop && !keepGoing)) break;
+        // «Por confirmar» nunca pára a fila; o limite, a verificação e os erros do Facebook param.
+        if (res.status === "attention" || (res.stop && !uncertain)) break;
         if (i < list.length - 1) await wait(interval);
       }
     } finally {
