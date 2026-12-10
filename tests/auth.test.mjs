@@ -86,6 +86,30 @@ test('login por nome de utilizador: contas novas usam o email interno; um nome d
   assert.doesNotMatch(JSON.stringify(broken.logs), /jose/);
 });
 
+test('login: com o nome e a palavra-passe certos, uma chave do Supabase em falta ou errada no servidor diz-se — não «incorretos»', async () => {
+  const refused = async () => ({ error: { code: 'invalid_credentials', status: 400 } });
+  const KEY = /chave secreta do Supabase \(SUPABASE_SERVICE_ROLE_KEY\)/;
+
+  // Sem a chave de serviço no servidor (ex.: variável do Netlify sem o âmbito Functions).
+  const noKey = action(refused, null);
+  const a = await noKey.login({}, form('Core', 'a-certa'));
+  assert.match(a.error, KEY);
+  assert.doesNotMatch(a.error, /incorretos/);
+  assert.match(JSON.stringify(noKey.logs), /SUPABASE_SERVICE_ROLE_KEY/, 'fica também no log do servidor');
+
+  // A chave existe, mas o Supabase recusa-a (de outro projeto, a pública no lugar da secreta…).
+  const badKey = action(refused, async () => ({ data: null, error: { code: 'PGRST301', message: 'Invalid API key' } }));
+  assert.match((await badKey.login({}, form('Core', 'a-certa'))).error, KEY);
+
+  // Com a chave a funcionar, um nome desconhecido continua a dar só «incorretos» (não se diz se o nome existe).
+  const unknown = action(refused, async () => ({ data: null, error: null }));
+  assert.match((await unknown.login({}, form('Ninguem.Aqui'))).error, /^Nome de utilizador ou palavra-passe incorretos\.$/);
+
+  // A chave pública errada: o Supabase responde 401 ao próprio login.
+  const badAnon = action(async () => ({ error: { status: 401, message: 'Invalid API key' } }));
+  assert.match((await badAnon.login({}, form())).error, /chave pública do Supabase \(NEXT_PUBLIC_SUPABASE_ANON_KEY\)/);
+});
+
 test('login: um email ou um nome inválido não chega ao Supabase; campos vazios pedem-se', async () => {
   for (const bad of ['jose@empresa.pt', 'josé', 'jo', 'jose duarte']) {
     const { login, calls } = action(async () => ({ error: null }));
