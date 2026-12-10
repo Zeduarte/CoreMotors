@@ -49,6 +49,7 @@ export default async function PartilhasPage({ searchParams }: { searchParams: Se
           joins={data.joins}
           schedules={data.schedules}
           missingDiscovery={data.missingDiscovery}
+          missingPostLinks={data.missingPostLinks}
           autoScheduleId={auto && /^[0-9a-f-]{36}$/i.test(auto) ? auto : null}
         />
       )}

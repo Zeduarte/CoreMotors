@@ -22,6 +22,8 @@ export interface SharesResult {
   /** Quantos grupos ficaram na lista / quantos são novos. */
   count?: number;
   added?: number;
+  /** A partilha gravou-se, mas o link da publicação não (falta a migração 0058). */
+  linkNotSaved?: boolean;
 }
 
 const PATH = "/admin/partilhas";
@@ -308,13 +310,16 @@ export async function recordShareAttempt(input: {
   let { error } = v.postUrl
     ? await supabase.from("fb_share_attempts").insert({ ...row, post_url: v.postUrl })
     : await supabase.from("fb_share_attempts").insert(row);
-  // Sem a migração 0058 a coluna do link não existe: grava-se o resto (a fila não pára por isso).
+  // Sem a migração 0058 a coluna do link não existe: grava-se o resto (a fila não
+  // pára por isso), mas diz-se que o link ficou por gravar.
+  let linkNotSaved = false;
   if (error && v.postUrl && /post_url/.test(error.message)) {
     ({ error } = await supabase.from("fb_share_attempts").insert(row));
+    linkNotSaved = !error;
   }
   if (error) return dbError("recordShareAttempt", error.message, "Não foi possível gravar o resultado.");
   revalidatePath(PATH);
-  return { ok: true };
+  return linkNotSaved ? { ok: true, linkNotSaved } : { ok: true };
 }
 
 /**

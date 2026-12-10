@@ -37,6 +37,8 @@ export interface SharesData {
   missingTables: boolean;
   /** Falta a migração 0056 (procurar grupos, categorias e horários). */
   missingDiscovery: boolean;
+  /** Falta a migração 0058: os links das publicações não ficam gravados. */
+  missingPostLinks: boolean;
 }
 
 const EMPTY: Omit<SharesData, "missingTables"> = {
@@ -50,6 +52,7 @@ const EMPTY: Omit<SharesData, "missingTables"> = {
   joins: [],
   schedules: [],
   missingDiscovery: false,
+  missingPostLinks: false,
 };
 
 const isMissing = (message: string) => /does not exist|schema cache/i.test(message);
@@ -77,7 +80,7 @@ export async function getSharesData(accountId: string | undefined): Promise<Shar
     return data ?? [];
   };
 
-  const [groups, ads, attempts, cars, categories, joins, schedules] = await Promise.all([
+  const [groups, ads, attempts, cars, categories, joins, schedules, missingPostLinks] = await Promise.all([
     account
       ? allRows((a, b) => supabase.from("fb_groups").select("*").eq("account_id", account.id).order("id").range(a, b))
       : Promise.resolve([] as FbGroupRow[]),
@@ -122,6 +125,15 @@ export async function getSharesData(accountId: string | undefined): Promise<Shar
           .order("at_time")
           .then(discovery<FbScheduleRow>("fb_schedules"))
       : Promise.resolve([] as FbScheduleRow[]),
+    // Sem a coluna post_url (migração 0058) a partilha grava-se, mas sem o link: avisa-se.
+    supabase
+      .from("fb_share_attempts")
+      .select("post_url")
+      .limit(0)
+      .then(({ error }) => {
+        if (error && !isMissing(error.message)) console.error("getSharesData post_url:", error.message);
+        return !!error && isMissing(error.message);
+      }),
   ]);
 
   // Na lista: primeiro os que ainda aparecem no Facebook, pela ordem dele.
@@ -140,5 +152,6 @@ export async function getSharesData(accountId: string | undefined): Promise<Shar
     schedules,
     missingTables: false,
     missingDiscovery,
+    missingPostLinks,
   };
 }
