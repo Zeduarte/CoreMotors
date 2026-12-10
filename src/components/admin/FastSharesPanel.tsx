@@ -711,7 +711,9 @@ function ExtensionCard({
     body = (
       <p className="text-sm text-paper/70">
         A extensão <strong>CoreMotors Partilhas Fast</strong> não está instalada neste Chrome. Descarregue-a, descompacte-a e
-        carregue-a em <code>chrome://extensions</code> (Modo de programador → Carregar sem compactação).
+        carregue-a em <code>chrome://extensions</code> (Modo de programador → Carregar sem compactação).{" "}
+        <strong>Se acabou de a instalar ou atualizar, recarregue esta página (F5)</strong>: o Chrome só a liga às páginas
+        abertas depois disso.
       </p>
     );
   else if (ext.state === "not_paired")

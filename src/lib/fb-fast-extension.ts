@@ -66,8 +66,18 @@ function send<T>(command: Command, timeoutMs: number): Promise<T> {
   });
 }
 
-export function fastHello(): Promise<FastHello> {
-  return send<FastHello>({ type: "hello" }, 1500);
+/**
+ * A extensão está aqui? O service worker pode estar a dormir (o Chrome
+ * desliga-o ao fim de uns segundos sem uso) e demorar a acordar: tenta duas
+ * vezes antes de dizer que não está instalada.
+ */
+export async function fastHello(): Promise<FastHello> {
+  try {
+    return await send<FastHello>({ type: "hello" }, 3000);
+  } catch (e) {
+    if (!(e instanceof FastExtensionError) || e.code !== "missing") throw e;
+    return send<FastHello>({ type: "hello" }, 3000);
+  }
 }
 
 export function fastReadGroups(): Promise<{ fbUserId: string; groups: ScannedGroup[] }> {
