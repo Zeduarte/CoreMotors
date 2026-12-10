@@ -12,6 +12,21 @@ export interface AuthState {
 const WRONG_CREDENTIALS = "Nome de utilizador ou palavra-passe incorretos.";
 
 /**
+ * O site não consegue usar a chave secreta do Supabase: sem ela não encontra a
+ * conta pelo nome e o Supabase recusa como se a palavra-passe estivesse errada.
+ * Diz-se o problema de configuração em vez de «incorretos» (não revela se o
+ * nome existe: acontece com qualquer nome).
+ */
+const SERVICE_KEY_PROBLEM =
+  "O site não consegue confirmar o nome de utilizador: a chave secreta do Supabase (SUPABASE_SERVICE_ROLE_KEY) " +
+  "falta ou está errada nas variáveis do Netlify. Corrija-a (com o âmbito Functions) e faça um deploy novo.";
+
+/** O Supabase recusou a chave pública do site (401 ao próprio login). */
+const ANON_KEY_PROBLEM =
+  "A chave pública do Supabase (NEXT_PUBLIC_SUPABASE_ANON_KEY) está errada ou é de outro projeto. " +
+  "Corrija-a nas variáveis do Netlify e faça um deploy novo.";
+
+/**
  * A mensagem para cada recusa do Supabase Auth. Decide-se pelo código e pelo
  * estado HTTP, nunca pelo texto do erro: esse texto não se mostra nem se regista,
  * porque pode trazer o email ou outros dados de quem tentou entrar.
@@ -25,6 +40,7 @@ function loginErrorMessage(error: { code?: string; status?: number }): string {
     case "user_banned":
       return "O acesso desta conta está suspenso. Fale com o administrador.";
   }
+  if (error.status === 401) return ANON_KEY_PROBLEM;
   if (error.status === 429) {
     return "Demasiadas tentativas seguidas. Aguarde alguns minutos e tente outra vez.";
   }
@@ -41,18 +57,24 @@ function loginErrorMessage(error: { code?: string; status?: number }): string {
  * novas: um nome que não existe dá o mesmo «incorretos» que uma palavra-passe
  * errada, sem dizer qual das duas falhou.
  */
-async function loginEmailFor(username: string): Promise<string> {
+async function loginEmailFor(username: string): Promise<{ email: string; keyProblem: boolean }> {
+  const fallback = (keyProblem: boolean) => ({ email: internalEmail(username), keyProblem });
   const admin = createAdminClient();
-  if (admin) {
-    try {
-      const { data, error } = await admin.rpc("login_email", { p_username: username });
-      if (error) console.warn(`login: nome não resolvido (${error.code ?? "sem código"})`);
-      else if (typeof data === "string" && data) return data;
-    } catch {
-      console.warn("login: nome não resolvido (sem ligação)");
-    }
+  if (!admin) {
+    console.warn("login: o servidor não tem SUPABASE_SERVICE_ROLE_KEY (nome não resolvido)");
+    return fallback(true);
   }
-  return internalEmail(username);
+  try {
+    const { data, error } = await admin.rpc("login_email", { p_username: username });
+    if (error) {
+      console.warn(`login: nome não resolvido (${error.code ?? "sem código"}); confirme SUPABASE_SERVICE_ROLE_KEY`);
+      return fallback(true);
+    }
+    if (typeof data === "string" && data) return { email: data, keyProblem: false };
+  } catch {
+    console.warn("login: nome não resolvido (sem ligação)");
+  }
+  return fallback(false);
 }
 
 /** Login com nome de utilizador + palavra-passe via Supabase Auth. */
@@ -70,7 +92,7 @@ export async function login(
   // Um email, espaços ou acentos nunca são um nome válido: nem se pergunta.
   if (!isUsername(username)) return { error: WRONG_CREDENTIALS };
 
-  const email = await loginEmailFor(username);
+  const { email, keyProblem } = await loginEmailFor(username);
   const supabase = await createClient();
   let error: { code?: string; status?: number } | null;
   try {
@@ -86,6 +108,8 @@ export async function login(
   if (error) {
     // Só o código, para diagnóstico: nunca o nome, o email nem o texto do erro.
     console.warn(`login: recusado (${error.code ?? error.status ?? "sem código"})`);
+    // Sem a chave, a conta não foi encontrada pelo nome: o «incorretos» seria enganador.
+    if (keyProblem && error.code === "invalid_credentials") return { error: SERVICE_KEY_PROBLEM };
     return { error: loginErrorMessage(error) };
   }
 
