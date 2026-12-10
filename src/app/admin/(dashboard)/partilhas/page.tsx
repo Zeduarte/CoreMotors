@@ -22,13 +22,10 @@ export default async function PartilhasPage({ searchParams }: { searchParams: Se
 
   return (
     <>
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-paper">Partilhas</h1>
-        <p className="mt-1 text-sm text-paper/50">
-          Partilhe os seus anúncios nos grupos do Facebook, grupo a grupo, a partir do seu Chrome. Cada conta do Facebook tem
-          os seus grupos; só você vê as suas contas e o seu histórico.
-        </p>
-      </div>
+      <p className="mb-6 text-sm text-paper/50">
+        Modo completo: cada conta do Facebook tem os seus grupos, categorias e horários; só você vê as suas contas e o seu
+        histórico.
+      </p>
 
       {data.missingTables ? (
         <p role="alert" className="card p-4 text-sm text-amber-300">

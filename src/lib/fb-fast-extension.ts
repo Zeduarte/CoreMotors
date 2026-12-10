@@ -1,0 +1,79 @@
+/**
+ * Conversa com a extensão «CoreMotors Partilhas Fast» (pasta /extension-fast),
+ * no browser. Igual à da extensão Low (`fb-extension.ts`), mas com nomes de
+ * mensagens próprios: as duas extensões podem estar instaladas ao mesmo tempo.
+ */
+import type { ScannedGroup } from "@/lib/fb-shares";
+import type { FastStatus } from "@/lib/fb-fast";
+
+const PAGE = "coremotors-fast-page";
+const EXT = "coremotors-fast-ext";
+
+export interface FastHello {
+  version: string;
+  paired: boolean;
+  fbUserId: string | null;
+}
+
+export interface FastShareResult {
+  status: FastStatus;
+  reason: string;
+  stop: boolean;
+  postUrl?: string;
+}
+
+type Command =
+  | { type: "hello" }
+  | { type: "readGroups" }
+  | { type: "share"; payload: { adUrl: string; groupName: string; groupUrl: string | null } };
+
+export class FastExtensionError extends Error {
+  constructor(
+    message: string,
+    readonly code: "missing" | "not_paired" | "failed" = "failed",
+  ) {
+    super(message);
+  }
+}
+
+let seq = 0;
+
+function send<T>(command: Command, timeoutMs: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const id = `fast-${Date.now()}-${++seq}`;
+    const timer = window.setTimeout(() => {
+      window.removeEventListener("message", onMessage);
+      reject(
+        command.type === "hello"
+          ? new FastExtensionError("A extensão Fast não respondeu.", "missing")
+          : new FastExtensionError("A extensão Fast deixou de responder. Veja a janela do Facebook e tente de novo."),
+      );
+    }, timeoutMs);
+    function onMessage(e: MessageEvent) {
+      if (e.source !== window || e.origin !== window.location.origin) return;
+      const data = e.data as { source?: string; id?: string; ok?: boolean; result?: T; error?: string; code?: string };
+      if (!data || data.source !== EXT || data.id !== id) return;
+      window.clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+      if (data.ok) resolve(data.result as T);
+      else
+        reject(
+          new FastExtensionError(data.error || "A extensão Fast devolveu um erro.", data.code === "not_paired" ? "not_paired" : "failed"),
+        );
+    }
+    window.addEventListener("message", onMessage);
+    window.postMessage({ source: PAGE, id, ...command }, window.location.origin);
+  });
+}
+
+export function fastHello(): Promise<FastHello> {
+  return send<FastHello>({ type: "hello" }, 1500);
+}
+
+export function fastReadGroups(): Promise<{ fbUserId: string; groups: ScannedGroup[] }> {
+  return send({ type: "readGroups" }, 4 * 60_000);
+}
+
+export function fastShare(adUrl: string, groupName: string, groupUrl: string | null): Promise<FastShareResult> {
+  return send<FastShareResult>({ type: "share", payload: { adUrl, groupName, groupUrl } }, 4 * 60_000);
+}

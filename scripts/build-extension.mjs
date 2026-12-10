@@ -1,5 +1,7 @@
 // Gera public/extensao/coremotors-partilhas.zip a partir da pasta extension/,
-// para o separador Partilhas do backoffice a oferecer para descarregar.
+// para o separador Partilhas do backoffice a oferecer para descarregar, e
+// public/extensao/coremotors-partilhas-fast.zip a partir de extension-fast/
+// (o separador Partilhas → Fast), com uma cópia de extension/fb-page.js.
 // Corre antes do dev e do build (package.json); o ZIP não vai para o Git.
 //
 // ZIP escrito à mão (deflate do zlib + CRC-32): evita uma dependência só para isto.
@@ -16,6 +18,10 @@ const SRC = "extension";
 const OUT_DIR = join("public", "extensao");
 const OUT = join(OUT_DIR, "coremotors-partilhas.zip");
 const PREFIX = "coremotors-partilhas/";
+// A extensão do separador Partilhas → Fast: usa o mesmo fb-page.js (copiado).
+const FAST_SRC = "extension-fast";
+const FAST_OUT = join(OUT_DIR, "coremotors-partilhas-fast.zip");
+const FAST_PREFIX = "coremotors-partilhas-fast/";
 
 const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
   let c = n;
@@ -38,7 +44,7 @@ function files(dir) {
 const DOS_TIME = 0;
 const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
 
-function buildZip() {
+function buildZip(SRC, PREFIX) {
   const locals = [];
   const centrals = [];
   let offset = 0;
@@ -91,10 +97,18 @@ function buildZip() {
 
 statSync(join(SRC, "manifest.json"));
 mkdirSync(OUT_DIR, { recursive: true });
-const zip = buildZip();
+const zip = buildZip(SRC, PREFIX);
 writeFileSync(OUT, zip);
 const version = JSON.parse(readFileSync(join(SRC, "manifest.json"), "utf8")).version;
 console.log(`extensão v${version}: ${OUT} (${(zip.length / 1024).toFixed(1)} KB)`);
+
+if (existsSync(join(FAST_SRC, "manifest.json"))) {
+  copyFileSync(join(SRC, "fb-page.js"), join(FAST_SRC, "fb-page.js"));
+  const fastZip = buildZip(FAST_SRC, FAST_PREFIX);
+  writeFileSync(FAST_OUT, fastZip);
+  const fastVersion = JSON.parse(readFileSync(join(FAST_SRC, "manifest.json"), "utf8")).version;
+  console.log(`extensão Fast v${fastVersion}: ${FAST_OUT} (${(fastZip.length / 1024).toFixed(1)} KB)`);
+}
 
 /** A pasta do Chrome, de EXTENSION_SYNC_DIR (ambiente primeiro, depois .env.local). */
 function syncDir() {
