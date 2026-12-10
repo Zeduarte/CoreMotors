@@ -1,5 +1,5 @@
 -- ===========================================================================
--- INSTALAR_projeto_novo.sql — base de dados de um stand NOVO (0001 → 0057)
+-- INSTALAR_projeto_novo.sql — base de dados de um stand NOVO (0001 → 0058)
 --
 -- GERADO por scripts/sql-instalar.mjs a partir de supabase/migrations/.
 -- Não editar à mão: crie uma migração nova e corra o script.
@@ -6674,4 +6674,22 @@ begin
 end;
 $$;
 revoke all on function public.setup_owner(text, text) from public, anon, authenticated;
+commit;
+
+-- ---------------------------------------------------------------------------
+-- 0058_fb_post_url.sql
+-- ---------------------------------------------------------------------------
+-- 0058 · Partilhas no Facebook: o link de cada publicação
+--
+-- Quando o Facebook mostra o link da publicação no grupo (o aviso «Ver
+-- publicação» depois de Publicar), a extensão guarda-o com a tentativa: no
+-- histórico das Partilhas passa a haver «Ver publicação» em cada uma.
+-- Publicações à espera de aprovação dos administradores do grupo ainda não
+-- têm link.
+--
+-- Idempotente: pode correr-se mais de uma vez. Aplicar no Supabase → SQL Editor.
+
+alter table public.fb_share_attempts
+  add column if not exists post_url text
+  check (post_url is null or (length(post_url) <= 500 and post_url ~ '^https://(www|web|m)\.facebook\.com/'));
 commit;

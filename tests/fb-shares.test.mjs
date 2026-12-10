@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { createLoader } from './support/load-ts.mjs';
-import { bootDatabase, addUser, asUserFactory } from './support/pglite.mjs';
+import { bootDatabase, addUser, asUserFactory, runMigrations } from './support/pglite.mjs';
 
 const load = createLoader();
 const fb = load('src/lib/fb-shares.ts');
@@ -81,7 +81,9 @@ test('a fila: pela ordem do Facebook, sem os excluídos, os que saíram e os já
     { group_id: 'g1', ad_id: 'outro', status: 'confirmed', created_at: '2026-11-01T10:00:00Z' },
   ];
   assert.deepEqual(fb.buildQueue(groups, attempts, car).map((g) => g.id), ['g1', 'g3', 'g4', 'g8']);
-  for (const s of ['confirmed', 'pending', 'uncertain', 'rate_limited']) assert.equal(fb.isBlocked(s), true, s);
+  for (const s of ['confirmed', 'pending']) assert.equal(fb.isBlocked(s), true, s);
+  // Mais vale publicar duas vezes do que nenhuma: estes voltam a ser tentados.
+  for (const s of ['uncertain', 'rate_limited', 'failed', 'reset']) assert.equal(fb.isBlocked(s), false, s);
   for (const s of ['failed', 'reset', undefined]) assert.equal(fb.isBlocked(s), false, String(s));
 });
 
@@ -221,6 +223,26 @@ await test('o histórico não se reescreve e só existe com o separador', async 
     assert.equal((await one('select count(*)::int n from fb_share_attempts')).n, 0);
     assert.equal((await one('select count(*)::int n from fb_share_ads')).n, 1, 'o anúncio fica');
   });
+});
+
+await test('links das publicações: sem a migração 0058 o separador avisa em vez de os perder calado', async () => {
+  // Uma base de dados onde a 0058 ainda não foi aplicada (como em produção, se faltar).
+  const old = await bootDatabase({ before: '0058' });
+  const probe = 'select post_url from fb_share_attempts limit 0';
+  // É este erro que getSharesData classifica como «falta a migração» (isMissing).
+  await assert.rejects(old.query(probe), /does not exist/);
+  await runMigrations(old, { from: '0058' });
+  assert.deepEqual((await old.query(probe)).rows, [], 'com a 0058 a coluna existe');
+
+  const queries = await readFile('src/lib/fb-shares-queries.ts', 'utf8');
+  assert.match(queries, /from\("fb_share_attempts"\)\s*\.select\("post_url"\)\s*\.limit\(0\)/, 'a página procura a coluna');
+  assert.match(queries, /missingPostLinks/);
+  const panel = await readFile('src/components/admin/SharesPanel.tsx', 'utf8');
+  assert.match(panel, /missingPostLinks && \(/, 'o cartão Publicar mostra o aviso');
+  assert.match(panel, /0058_fb_post_url\.sql/);
+  assert.match(panel, /saved\.linkNotSaved/, 'na fila, um link que não se gravou fica no registo');
+  const actions = await readFile('src/lib/actions/fb-shares.ts', 'utf8');
+  assert.match(actions, /linkNotSaved = !error/, 'a ação diz quando gravou sem o link');
 });
 
 // ---------------------------------------------------------------------------

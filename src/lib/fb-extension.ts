@@ -35,6 +35,8 @@ export interface ShareOneResult {
   reason: string;
   /** Parar a fila depois deste grupo (limite, verificação, erro inesperado). */
   stop: boolean;
+  /** O link da publicação no grupo, quando o Facebook o mostrou (extensão 1.0.7+). */
+  postUrl?: string;
 }
 
 export interface SearchGroupsResult {

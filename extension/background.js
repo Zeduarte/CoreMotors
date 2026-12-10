@@ -276,6 +276,8 @@ async function share({ adUrl, groupName, groupUrl }) {
       status: STATUSES.has(r.status) ? r.status : "uncertain",
       reason: String(r.reason || "").slice(0, 1000),
       stop: !!r.stop,
+      // O link da publicação no grupo, quando o Facebook o mostrou.
+      ...(typeof r.postUrl === "string" && isFacebookUrl(r.postUrl) ? { postUrl: r.postUrl.slice(0, 500) } : {}),
     };
   }
   return { status: "failed", reason: "Não submetido: o botão Publicar não apareceu.", stop: false };

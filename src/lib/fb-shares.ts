@@ -33,8 +33,13 @@ export interface ShareAttempt {
 /** O que a extensão devolve de cada tentativa (mais «attention», que não se grava). */
 export type ShareResultStatus = Exclude<FbShareStatus, "reset"> | "attention";
 
-/** Estados que impedem voltar a partilhar o mesmo anúncio no mesmo grupo. */
-export const BLOCKING_STATUSES: readonly FbShareStatus[] = ["confirmed", "pending", "uncertain", "rate_limited"];
+/**
+ * Estados que impedem voltar a partilhar o mesmo anúncio no mesmo grupo: só o
+ * que de certeza ficou lá (publicado, ou à espera de aprovação). «Por
+ * confirmar» e «Limite do Facebook» voltam a ser tentados — mais vale publicar
+ * duas vezes do que nenhuma.
+ */
+export const BLOCKING_STATUSES: readonly FbShareStatus[] = ["confirmed", "pending"];
 
 /**
  * As partilhas que contam para «Hoje (24 h)»: as que chegaram a «Publicar»

@@ -1,4 +1,4 @@
--- Que migrações já estão aplicadas nesta base de dados? (0001 → 0057)
+-- Que migrações já estão aplicadas nesta base de dados? (0001 → 0058)
 --
 -- Cole isto no Supabase → SQL Editor e carregue em Run. Cada linha diz se a
 -- migração está aplicada, pela presença de algo que só ela cria; a última
@@ -175,7 +175,10 @@ with m(migracao, aplicada) as (values
   ('0057_projeto_proprio',
     exists (select 1 from information_schema.columns
             where table_schema = 'public' and table_name = 'site_settings' and column_name = 'legal_name')
-    and to_regprocedure('public.setup_owner(text,text)') is not null)
+    and to_regprocedure('public.setup_owner(text,text)') is not null),
+  ('0058_fb_post_url',
+    exists (select 1 from information_schema.columns
+            where table_schema = 'public' and table_name = 'fb_share_attempts' and column_name = 'post_url'))
 )
 select migracao, estado from (
   select migracao, case when aplicada then 'aplicada' else 'FALTA' end as estado

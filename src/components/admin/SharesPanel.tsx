@@ -169,6 +169,7 @@ export function SharesPanel({
   joins,
   schedules,
   missingDiscovery,
+  missingPostLinks,
   autoScheduleId,
 }: {
   accounts: FbAccountRow[];
@@ -185,6 +186,8 @@ export function SharesPanel({
   schedules: FbScheduleRow[];
   /** Falta a migração 0056: os separadores novos mostram o aviso. */
   missingDiscovery: boolean;
+  /** Falta a migração 0058: as partilhas gravam-se, mas sem o link da publicação. */
+  missingPostLinks: boolean;
   /** A página foi aberta pela extensão para correr este horário (?auto=). */
   autoScheduleId: string | null;
 }) {
@@ -342,6 +345,10 @@ export function SharesPanel({
     setRunning(true);
     setProgress({ done: 0, total: list.length });
     addLog("—", "info", `A partilhar «${theAd.title}» em ${list.length} grupo(s), um de cada vez.`);
+    // Os «Por confirmar» voltam a ser tentados uma vez, no fim desta volta
+    // (mais vale publicar duas vezes do que nenhuma).
+    const firstRound = list.length;
+    let warnedLink = false;
     try {
       for (let i = 0; i < list.length; i++) {
         if (stopRef.current) {
@@ -378,15 +385,39 @@ export function SharesPanel({
             adId: theAd.id,
             status: res.status,
             reason: res.reason,
+            postUrl: res.postUrl ?? null,
           });
           if (!saved.ok) {
             addLog(g.name, "attention", `${res.reason} — e não foi possível gravar no histórico: ${saved.error}. A fila parou.`);
             break;
           }
+          if (saved.linkNotSaved && !warnedLink) {
+            warnedLink = true;
+            addLog(
+              "—",
+              "attention",
+              "A partilha ficou no histórico, mas o link da publicação não: falta aplicar a migração 0058_fb_post_url.sql no Supabase.",
+            );
+          }
         }
-        addLog(g.name, res.status, res.reason);
+        // Sem a confirmação do Facebook (muitas vezes publicou, mas o aviso não
+        // apareceu): o grupo fica «Por confirmar» e não volta a ser tentado
+        // sozinho, por isso a fila pode seguir. Dois seguidos já é sinal de
+        // que algo mudou no Facebook: aí pára.
+        const uncertain = res.status === "uncertain";
+        const again = uncertain && i < firstRound;
+        if (again) {
+          list.push(g);
+        }
+        const reason = uncertain
+          ? `${res.reason.replace(/\s*A fila parou\.?$/, "")} ${again ? "A fila segue; volto a tentar este grupo no fim." : "Já foi tentado duas vezes: fica «Por confirmar» (volta a ser tentado na próxima vez)."}`
+          : res.status === "confirmed" && !res.postUrl
+            ? `${res.reason} (O Facebook não mostrou o link desta publicação, por isso não ficou gravado.)`
+            : res.reason;
+        addLog(g.name, res.status, res.postUrl ? `${reason} ${res.postUrl}` : reason);
         setProgress({ done: i + 1, total: list.length });
-        if (res.stop || res.status === "attention") break;
+        // «Por confirmar» nunca pára a fila; o limite, a verificação e os erros do Facebook param.
+        if (res.status === "attention" || (res.stop && !uncertain)) break;
         if (i < list.length - 1) await wait(interval);
       }
     } finally {
@@ -852,6 +883,12 @@ export function SharesPanel({
 
             <div className="card space-y-4 p-5">
               <h2 className="text-lg font-semibold text-paper">Publicar</h2>
+              {missingPostLinks && (
+                <p role="alert" className="rounded-xl bg-amber-500/10 p-3 text-sm text-amber-300">
+                  Falta aplicar a migração <code>0058_fb_post_url.sql</code> no Supabase (SQL Editor). Sem ela, as partilhas
+                  ficam no histórico, mas os links das publicações («Ver publicação») não ficam gravados.
+                </p>
+              )}
               <div className="grid grid-cols-3 gap-3 text-center">
                 {[
                   ["Grupos", listed.length],
@@ -1638,6 +1675,7 @@ function History({
   const [all, setAll] = useState(false);
   if (!attempts.length) return null;
   const groupName = new Map(groups.map((g) => [g.id, g.name]));
+  const groupUrl = new Map(groups.map((g) => [g.id, g.url]));
   const adTitle = new Map(ads.map((a) => [a.id, a.title]));
   const rows = all ? attempts : attempts.slice(0, 25);
   return (
@@ -1657,12 +1695,32 @@ function History({
           {rows.map((a) => (
             <tr key={a.id} className="border-t border-white/10 align-top">
               <td className="whitespace-nowrap p-3 text-paper/60">{when(a.created_at)}</td>
-              <td className="p-3 text-paper">{groupName.get(a.group_id) ?? "—"}</td>
+              <td className="p-3 text-paper">
+                {groupUrl.get(a.group_id) ? (
+                  <a href={groupUrl.get(a.group_id)!} target="_blank" rel="noopener noreferrer" className="hover:text-accent hover:underline">
+                    {groupName.get(a.group_id) ?? "—"}
+                  </a>
+                ) : (
+                  (groupName.get(a.group_id) ?? "—")
+                )}
+              </td>
               <td className="p-3 text-paper/70">{adTitle.get(a.ad_id) ?? "—"}</td>
               <td className="p-3">
                 <Badge status={a.status} />
               </td>
-              <td className="p-3 text-paper/60">{a.reason ?? ""}</td>
+              <td className="p-3 text-paper/60">
+                {a.reason ?? ""}
+                {a.post_url && (
+                  <a
+                    href={a.post_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="ml-2 inline-block whitespace-nowrap font-medium text-accent hover:underline"
+                  >
+                    Ver publicação ↗
+                  </a>
+                )}
+              </td>
             </tr>
           ))}
         </tbody>
