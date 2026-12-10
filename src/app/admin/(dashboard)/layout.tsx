@@ -1,5 +1,6 @@
 import { filterByVehicleType, getAllowedVehicleTypes, getSiteVehicleTypes } from "@/lib/vehicle-context";
 import { redirect } from "next/navigation";
+import { PROFILE_PROBLEM_LOGIN } from "@/lib/login-problem";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/admin-queries";
 import { effectiveSections } from "@/lib/permissions";
@@ -18,7 +19,7 @@ export default async function DashboardLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   const profile = await getCurrentProfile();
-  if (!profile) redirect("/admin/login");
+  if (!profile) redirect(PROFILE_PROBLEM_LOGIN);
 
   const supabase = await createClient();
   const [allowedTypes, siteTypes] = await Promise.all([getAllowedVehicleTypes(), getSiteVehicleTypes()]);

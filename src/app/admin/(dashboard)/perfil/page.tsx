@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { PROFILE_PROBLEM_LOGIN } from "@/lib/login-problem";
 import { getCurrentProfile } from "@/lib/admin-queries";
 import { ActionForm, Field } from "@/components/admin/ActionForm";
 import { changeMyPassword, saveMyProfile } from "@/lib/actions/profile";
@@ -9,7 +10,7 @@ export const dynamic = "force-dynamic";
 
 export default async function ProfileDataPage() {
   const me = await getCurrentProfile();
-  if (!me) redirect("/admin/login");
+  if (!me) redirect(PROFILE_PROBLEM_LOGIN);
 
   return (
     <div className="space-y-6">

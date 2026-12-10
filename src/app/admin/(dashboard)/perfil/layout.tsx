@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { PROFILE_PROBLEM_LOGIN } from "@/lib/login-problem";
 import { getCurrentProfile } from "@/lib/admin-queries";
 import { ProfileTabs } from "@/components/admin/ProfileTabs";
 
@@ -13,7 +14,7 @@ export default async function ProfileLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   const me = await getCurrentProfile();
-  if (!me) redirect("/admin/login");
+  if (!me) redirect(PROFILE_PROBLEM_LOGIN);
   const canApprove = me.role === "admin" || me.role === "chefe";
 
   return (

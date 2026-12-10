@@ -1,5 +1,6 @@
 import "server-only";
 import { redirect } from "next/navigation";
+import { PROFILE_PROBLEM_LOGIN } from "@/lib/login-problem";
 import { getCurrentProfile } from "@/lib/admin-queries";
 import { canAccess, canAccessVehicleType, type Section } from "@/lib/permissions";
 import { createClient } from "@/lib/supabase/server";
@@ -13,7 +14,7 @@ import type { ProfileRow } from "@/lib/supabase/database.types";
  */
 export async function requireSection(section: Section): Promise<ProfileRow> {
   const profile = await getCurrentProfile();
-  if (!profile) redirect("/admin/login");
+  if (!profile) redirect(PROFILE_PROBLEM_LOGIN);
   if (!canAccess(profile.role, profile.allowed_sections, section)) {
     redirect("/admin");
   }
@@ -26,7 +27,7 @@ export async function requireSection(section: Section): Promise<ProfileRow> {
  */
 export async function requireAdmin(): Promise<ProfileRow> {
   const profile = await getCurrentProfile();
-  if (!profile) redirect("/admin/login");
+  if (!profile) redirect(PROFILE_PROBLEM_LOGIN);
   if (profile.role !== "admin") redirect("/admin");
   return profile;
 }
@@ -38,7 +39,7 @@ export async function requireAdmin(): Promise<ProfileRow> {
  */
 export async function requireOwner(): Promise<ProfileRow> {
   const profile = await getCurrentProfile();
-  if (!profile) redirect("/admin/login");
+  if (!profile) redirect(PROFILE_PROBLEM_LOGIN);
   if (!profile.is_owner) redirect("/admin");
   return profile;
 }
@@ -50,7 +51,7 @@ export async function requireOwner(): Promise<ProfileRow> {
  */
 export async function requireVehicleType(type: VehicleType): Promise<void> {
   const profile = await getCurrentProfile();
-  if (!profile) redirect("/admin/login");
+  if (!profile) redirect(PROFILE_PROBLEM_LOGIN);
   if (!canAccessVehicleType(profile.role, profile.allowed_vehicle_types, type)) redirect("/admin");
 }
 
@@ -63,7 +64,7 @@ export async function requireVehicleType(type: VehicleType): Promise<void> {
 export async function requireCarsAccess(ids: string[]): Promise<void> {
   if (!ids.length) return;
   const profile = await getCurrentProfile();
-  if (!profile) redirect("/admin/login");
+  if (!profile) redirect(PROFILE_PROBLEM_LOGIN);
   const db = await createClient();
   const wanted = new Set(ids);
   const { data, error } = await db.from("cars").select("id, vehicle_type").in("id", [...wanted]);

@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { PROFILE_PROBLEM_LOGIN } from "@/lib/login-problem";
 import { getCurrentProfile } from "@/lib/admin-queries";
 import { getColleagues, getCompanyDays, getTeamLeave } from "@/lib/leave-queries";
 import { TeamLeaveMap } from "@/components/admin/TeamLeaveMap";
@@ -12,7 +13,7 @@ export default async function TeamLeavePage({
   searchParams: Promise<{ ano?: string; mes?: string }>;
 }) {
   const me = await getCurrentProfile();
-  if (!me) redirect("/admin/login");
+  if (!me) redirect(PROFILE_PROBLEM_LOGIN);
 
   const hoje = new Date();
   const params = await searchParams;
