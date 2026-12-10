@@ -5,6 +5,7 @@
  */
 import type { ScannedGroup } from "@/lib/fb-shares";
 import type { FastStatus } from "@/lib/fb-fast";
+import type { FbJoinStatus } from "@/lib/supabase/database.types";
 
 const PAGE = "coremotors-fast-page";
 const EXT = "coremotors-fast-ext";
@@ -22,10 +23,26 @@ export interface FastShareResult {
   postUrl?: string;
 }
 
+export interface FastJoinResult {
+  status: FbJoinStatus;
+  reason: string;
+  stop: boolean;
+}
+
+export interface FastScheduleItem {
+  id: string;
+  at: string;
+  weekdays: number[];
+  enabled: boolean;
+}
+
 type Command =
   | { type: "hello" }
   | { type: "readGroups" }
-  | { type: "share"; payload: { adUrl: string; groupName: string; groupUrl: string | null } };
+  | { type: "share"; payload: { adUrl: string; groupName: string; groupUrl: string | null } }
+  | { type: "searchGroups"; payload: { query: string; max: number } }
+  | { type: "joinGroup"; payload: { query: string; groupKey: string } }
+  | { type: "setSchedules"; payload: { items: FastScheduleItem[] } };
 
 export class FastExtensionError extends Error {
   constructor(
@@ -86,4 +103,19 @@ export function fastReadGroups(): Promise<{ fbUserId: string; groups: ScannedGro
 
 export function fastShare(adUrl: string, groupName: string, groupUrl: string | null): Promise<FastShareResult> {
   return send<FastShareResult>({ type: "share", payload: { adUrl, groupName, groupUrl } }, 4 * 60_000);
+}
+
+/** Pesquisa grupos por uma palavra-chave (o resultado passa por `cleanFoundGroups`). */
+export function fastSearchGroups(query: string, max: number): Promise<{ fbUserId: string; groups: unknown }> {
+  return send({ type: "searchGroups", payload: { query, max } }, 3 * 60_000);
+}
+
+/** Na pesquisa por `query`, carrega em «Aderir» no grupo `groupKey`. */
+export function fastJoinGroup(query: string, groupKey: string): Promise<FastJoinResult> {
+  return send<FastJoinResult>({ type: "joinGroup", payload: { query, groupKey } }, 2 * 60_000);
+}
+
+/** Entrega à extensão os horários (ela abre a página Fast à hora certa). */
+export function fastSetSchedules(items: FastScheduleItem[]): Promise<{ saved: number }> {
+  return send<{ saved: number }>({ type: "setSchedules", payload: { items } }, 5000);
 }

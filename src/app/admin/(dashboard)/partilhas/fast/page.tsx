@@ -8,15 +8,21 @@ export const dynamic = "force-dynamic";
 /**
  * Partilhas → Fast: guardar o anúncio (link, nome, valor, carro ou mota),
  * escolher quantos grupos de cada vez e «Partilhar». A extensão «CoreMotors
- * Partilhas Fast» faz os cliques; cada execução fica no histórico.
+ * Partilhas Fast» faz os cliques; cada execução fica no histórico. Também
+ * procura e adere a grupos novos e corre horários.
  */
-export default async function PartilhasFastPage() {
+type SearchParams = Promise<{ auto?: string }>;
+
+export default async function PartilhasFastPage({ searchParams }: { searchParams: SearchParams }) {
   const me = await requireSection("partilhas");
+  // ?auto=<id>: a extensão abriu a página à hora de um horário.
+  const { auto } = await searchParams;
   return (
     <FastSharesPanel
       userId={me.id}
       extensionZip="/extensao/coremotors-partilhas-fast.zip"
       extensionVersion={fastManifest.version}
+      autoId={auto && /^[0-9a-f-]{36}$/i.test(auto) ? auto : null}
     />
   );
 }

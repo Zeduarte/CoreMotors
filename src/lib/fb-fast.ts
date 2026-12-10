@@ -12,6 +12,8 @@
  * qual é o próximo lote e como se lê o estado guardado.
  */
 import { groupCategory, isFacebookUrl, type ShareResultStatus } from "@/lib/fb-shares";
+import { JOIN_DONE, isValidTime, pickJoinCandidates, type FoundGroup } from "@/lib/fb-discovery";
+import type { FbJoinStatus } from "@/lib/supabase/database.types";
 
 export type FastVehicleType = "car" | "motorcycle";
 
@@ -110,6 +112,10 @@ export interface FastAd {
   price: number | null;
   type: FastVehicleType;
   createdAt: string;
+  /** Onde publicar este anúncio. */
+  filters: FastFilters;
+  /** Quantos grupos de cada vez. */
+  batchSize: number;
 }
 
 export type FastStatus = ShareResultStatus;
@@ -213,20 +219,166 @@ export function parsePrice(value: string): number | null {
 }
 
 // ---------------------------------------------------------------------------
+// Procurar e aderir a grupos novos
+// ---------------------------------------------------------------------------
+
+export interface FastJoin {
+  key: string;
+  name: string;
+  url: string;
+  query: string;
+  status: FbJoinStatus;
+  reason: string;
+  at: string;
+}
+
+const JOIN_STATUSES = new Set<string>(["joined", "requested", "questions", "member", "limited", "failed"]);
+
+/** Os grupos da pesquisa a tentar: não tratados antes, nem já na lista da conta, com a palavra-chave no nome. */
+export function fastJoinCandidates(
+  found: readonly FoundGroup[],
+  query: string,
+  joins: readonly Pick<FastJoin, "key" | "status">[],
+  groups: readonly Pick<FastGroup, "key">[],
+): FoundGroup[] {
+  const skip = new Set<string>(groups.map((g) => g.key));
+  for (const j of joins) if (JOIN_DONE.includes(j.status)) skip.add(j.key);
+  return pickJoinCandidates(found, { keywords: [query], skipKeys: skip });
+}
+
+/** Um grupo onde entrou (ou já era membro) passa a poder receber partilhas. */
+export function addJoinedGroup(groups: readonly FastGroup[], join: Pick<FastJoin, "key" | "name" | "url" | "status">): FastGroup[] {
+  if (join.status !== "joined" && join.status !== "member") return [...groups];
+  if (groups.some((g) => g.key === join.key)) return [...groups];
+  return [...groups, { key: join.key, name: join.name, url: join.url }];
+}
+
+// ---------------------------------------------------------------------------
+// Horários
+// ---------------------------------------------------------------------------
+
+export interface FastSchedule {
+  id: string;
+  /** share = partilhar um anúncio (o lote dele); join = procurar e aderir a grupos. */
+  kind: "share" | "join";
+  adId: string | null;
+  at: string;
+  weekdays: number[];
+  enabled: boolean;
+  lastRunAt: string | null;
+}
+
+/** O que a extensão precisa de cada horário (ela só abre a página à hora certa). */
+export function schedulesForExtension(list: readonly FastSchedule[]): { id: string; at: string; weekdays: number[]; enabled: boolean }[] {
+  return list.map(({ id, at, weekdays, enabled }) => ({ id, at, weekdays, enabled }));
+}
+
+// ---------------------------------------------------------------------------
+// Análise
+// ---------------------------------------------------------------------------
+
+export const PUBLISHED: readonly FastStatus[] = ["confirmed", "pending"];
+
+export interface AdStats {
+  attempts: number;
+  published: number;
+  pending: number;
+  failed: number;
+  /** Grupos diferentes onde o anúncio já foi publicado (em todas as execuções). */
+  reached: number;
+  /** Grupos que servem ao anúncio hoje. */
+  eligible: number;
+  runs: number;
+}
+
+export function allRuns(state: Pick<FastState, "runs" | "history">): FastRun[] {
+  return [...Object.values(state.runs), ...state.history];
+}
+
+export function adStats(state: FastState, ad: FastAd): AdStats {
+  const runs = allRuns(state).filter((r) => r.adId === ad.id);
+  const entries = runs.flatMap((r) => r.entries);
+  const reached = new Set(entries.filter((e) => PUBLISHED.includes(e.status)).map((e) => e.groupKey));
+  return {
+    attempts: entries.length,
+    published: entries.filter((e) => PUBLISHED.includes(e.status)).length,
+    pending: entries.filter((e) => e.status === "pending").length,
+    failed: entries.filter((e) => !PUBLISHED.includes(e.status) && e.status !== "uncertain").length,
+    reached: reached.size,
+    eligible: eligibleGroups(state.groups, ad.type, ad.filters, new Set(state.excluded)).length,
+    runs: runs.filter((r) => r.entries.length).length,
+  };
+}
+
+/** «AAAA-MM-DD» em Lisboa. */
+export function lisbonDay(date: Date): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Lisbon", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+}
+
+export interface Overview {
+  published: number;
+  today: number;
+  attempts: number;
+  /** % das tentativas que ficaram publicadas (ou para aprovação); null sem tentativas. */
+  successRate: number | null;
+  joined: number;
+  groups: number;
+  runs: number;
+  /** Publicações por dia, dos últimos `days` dias (o último é hoje). */
+  perDay: { day: string; label: string; published: number; other: number }[];
+}
+
+export function overview(state: FastState, now: Date, days = 14): Overview {
+  const entries = allRuns(state).flatMap((r) => r.entries);
+  const published = entries.filter((e) => PUBLISHED.includes(e.status));
+  const today = lisbonDay(now);
+  const perDay: Overview["perDay"] = [];
+  const index = new Map<string, number>();
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(now.getTime() - i * 86_400_000);
+    const key = lisbonDay(d);
+    index.set(key, perDay.length);
+    perDay.push({ day: key, label: `${key.slice(8, 10)}/${key.slice(5, 7)}`, published: 0, other: 0 });
+  }
+  for (const e of entries) {
+    const i = index.get(lisbonDay(new Date(e.at)));
+    if (i === undefined) continue;
+    if (PUBLISHED.includes(e.status)) perDay[i]!.published++;
+    else perDay[i]!.other++;
+  }
+  return {
+    published: published.length,
+    today: published.filter((e) => lisbonDay(new Date(e.at)) === today).length,
+    attempts: entries.length,
+    successRate: entries.length ? Math.round((published.length / entries.length) * 100) : null,
+    joined: state.joins.filter((j) => j.status === "joined" || j.status === "requested").length,
+    groups: state.groups.length,
+    runs: allRuns(state).filter((r) => r.entries.length).length,
+    perDay,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Estado guardado (no browser)
 // ---------------------------------------------------------------------------
 
 export interface FastState {
   ads: FastAd[];
+  /** O separador aberto: um anúncio, ou null para «Novo anúncio». */
   selectedAdId: string | null;
   groups: FastGroup[];
   groupsReadAt: string | null;
   excluded: string[];
-  filters: FastFilters;
-  batchSize: number;
-  current: FastRun | null;
+  /** A execução em curso de cada anúncio. */
+  runs: Record<string, FastRun>;
   history: FastRun[];
+  joins: FastJoin[];
+  joinKeywords: string;
+  joinMax: number;
+  schedules: FastSchedule[];
 }
+
+export const DEFAULT_BATCH = 5;
 
 export const EMPTY_FAST_STATE: FastState = {
   ads: [],
@@ -234,19 +386,33 @@ export const EMPTY_FAST_STATE: FastState = {
   groups: [],
   groupsReadAt: null,
   excluded: [],
-  filters: DEFAULT_FAST_FILTERS,
-  batchSize: 5,
-  current: null,
+  runs: {},
   history: [],
+  joins: [],
+  joinKeywords: "",
+  joinMax: 5,
+  schedules: [],
 };
 
-/** Até onde o histórico guarda execuções. */
-export const HISTORY_LIMIT = 100;
+/** Até onde o histórico guarda execuções e adesões. */
+export const HISTORY_LIMIT = 200;
+export const JOINS_LIMIT = 1000;
 
 const str = (v: unknown, max = 500): string | null => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
 const STATUSES = new Set<string>(Object.keys(FAST_STATUS_LABEL));
 
-function cleanAd(raw: unknown): FastAd | null {
+function cleanFilters(raw: unknown, fallback: FastFilters = DEFAULT_FAST_FILTERS): FastFilters {
+  const f = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const pick = (k: keyof FastFilters) => (typeof f[k] === "boolean" ? (f[k] as boolean) : fallback[k]);
+  return { dedicated: pick("dedicated"), general: pick("general"), untyped: pick("untyped"), classic: pick("classic"), parts: pick("parts") };
+}
+
+function cleanBatch(v: unknown, fallback = DEFAULT_BATCH): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 1 ? Math.min(MAX_BATCH, Math.floor(n)) : fallback;
+}
+
+function cleanAd(raw: unknown, legacy: { filters: FastFilters; batch: number }): FastAd | null {
   const r = raw as Record<string, unknown> | null;
   if (!r || typeof r !== "object") return null;
   const id = str(r.id, 80);
@@ -254,7 +420,16 @@ function cleanAd(raw: unknown): FastAd | null {
   const name = str(r.name, 200);
   if (!id || !url || !name || !isFacebookUrl(url)) return null;
   const price = typeof r.price === "number" && Number.isFinite(r.price) && r.price > 0 ? r.price : null;
-  return { id, url, name, price, type: r.type === "motorcycle" ? "motorcycle" : "car", createdAt: str(r.createdAt, 40) ?? new Date(0).toISOString() };
+  return {
+    id,
+    url,
+    name,
+    price,
+    type: r.type === "motorcycle" ? "motorcycle" : "car",
+    createdAt: str(r.createdAt, 40) ?? new Date(0).toISOString(),
+    filters: cleanFilters(r.filters, legacy.filters),
+    batchSize: cleanBatch(r.batchSize, legacy.batch),
+  };
 }
 
 function cleanGroup(raw: unknown): FastGroup | null {
@@ -308,7 +483,38 @@ function cleanRun(raw: unknown): FastRun | null {
   };
 }
 
-/** Lê o estado guardado, deitando fora o que não se reconhece (versões antigas, edições à mão). */
+function cleanJoin(raw: unknown): FastJoin | null {
+  const r = raw as Record<string, unknown> | null;
+  if (!r || typeof r !== "object") return null;
+  const key = str(r.key, 220);
+  const name = str(r.name, 300);
+  const url = str(r.url, 500);
+  if (!key || !name || !url || !isFacebookUrl(url) || typeof r.status !== "string" || !JOIN_STATUSES.has(r.status)) return null;
+  return {
+    key,
+    name,
+    url,
+    query: str(r.query, 80) ?? "",
+    status: r.status as FbJoinStatus,
+    reason: str(r.reason, 1000) ?? "",
+    at: str(r.at, 40) ?? new Date(0).toISOString(),
+  };
+}
+
+function cleanSchedule(raw: unknown, adIds: ReadonlySet<string>): FastSchedule | null {
+  const r = raw as Record<string, unknown> | null;
+  if (!r || typeof r !== "object") return null;
+  const id = str(r.id, 80);
+  const at = typeof r.at === "string" && isValidTime(r.at) ? r.at : null;
+  const weekdays = [...new Set((Array.isArray(r.weekdays) ? r.weekdays : []).filter((d): d is number => Number.isInteger(d) && d >= 0 && d <= 6))];
+  const kind = r.kind === "join" ? "join" : r.kind === "share" ? "share" : null;
+  const adId = str(r.adId, 80);
+  if (!id || !/^[0-9a-f-]{36}$/i.test(id) || !at || !weekdays.length || !kind) return null;
+  if (kind === "share" && (!adId || !adIds.has(adId))) return null;
+  return { id, kind, adId: kind === "share" ? adId : null, at, weekdays, enabled: r.enabled !== false, lastRunAt: str(r.lastRunAt, 40) };
+}
+
+/** Lê o estado guardado, deitando fora o que não se reconhece; traz a versão anterior (uma só execução, filtros gerais). */
 export function parseFastState(json: string | null): FastState {
   if (!json) return EMPTY_FAST_STATE;
   let raw: Record<string, unknown>;
@@ -318,44 +524,49 @@ export function parseFastState(json: string | null): FastState {
     return EMPTY_FAST_STATE;
   }
   if (!raw || typeof raw !== "object") return EMPTY_FAST_STATE;
-  const ads = (Array.isArray(raw.ads) ? raw.ads : []).map(cleanAd).filter((a): a is FastAd => !!a);
-  const f = (raw.filters ?? {}) as Record<string, unknown>;
-  const filters: FastFilters = {
-    dedicated: typeof f.dedicated === "boolean" ? f.dedicated : DEFAULT_FAST_FILTERS.dedicated,
-    general: typeof f.general === "boolean" ? f.general : DEFAULT_FAST_FILTERS.general,
-    untyped: typeof f.untyped === "boolean" ? f.untyped : DEFAULT_FAST_FILTERS.untyped,
-    classic: typeof f.classic === "boolean" ? f.classic : DEFAULT_FAST_FILTERS.classic,
-    parts: typeof f.parts === "boolean" ? f.parts : DEFAULT_FAST_FILTERS.parts,
-  };
+  const legacy = { filters: cleanFilters(raw.filters), batch: cleanBatch(raw.batchSize) };
+  const ads = (Array.isArray(raw.ads) ? raw.ads : []).map((a) => cleanAd(a, legacy)).filter((a): a is FastAd => !!a);
+  const adIds = new Set(ads.map((a) => a.id));
+  const runs: Record<string, FastRun> = {};
+  const rawRuns = raw.runs && typeof raw.runs === "object" ? Object.values(raw.runs as Record<string, unknown>) : [];
+  for (const r of [...rawRuns, raw.current].map(cleanRun)) if (r && adIds.has(r.adId) && !runs[r.adId]) runs[r.adId] = r;
   const selected = str(raw.selectedAdId, 80);
-  const batch = Number(raw.batchSize);
+  const joinMax = Number(raw.joinMax);
   return {
     ads,
-    selectedAdId: selected && ads.some((a) => a.id === selected) ? selected : null,
+    selectedAdId: selected && adIds.has(selected) ? selected : (ads[0]?.id ?? null),
     groups: (Array.isArray(raw.groups) ? raw.groups : []).map(cleanGroup).filter((g): g is FastGroup => !!g),
     groupsReadAt: str(raw.groupsReadAt, 40),
     excluded: (Array.isArray(raw.excluded) ? raw.excluded : []).filter((k): k is string => typeof k === "string").slice(0, 5000),
-    filters,
-    batchSize: Number.isFinite(batch) ? Math.max(1, Math.min(MAX_BATCH, Math.floor(batch))) : EMPTY_FAST_STATE.batchSize,
-    current: cleanRun(raw.current),
+    runs,
     history: (Array.isArray(raw.history) ? raw.history : [])
       .map(cleanRun)
       .filter((r): r is FastRun => !!r)
       .slice(0, HISTORY_LIMIT),
+    joins: (Array.isArray(raw.joins) ? raw.joins : []).map(cleanJoin).filter((j): j is FastJoin => !!j).slice(0, JOINS_LIMIT),
+    joinKeywords: str(raw.joinKeywords, 500) ?? "",
+    joinMax: Number.isFinite(joinMax) && joinMax >= 1 ? Math.min(50, Math.floor(joinMax)) : EMPTY_FAST_STATE.joinMax,
+    schedules: (Array.isArray(raw.schedules) ? raw.schedules : [])
+      .map((x) => cleanSchedule(x, adIds))
+      .filter((x): x is FastSchedule => !!x)
+      .slice(0, 50),
   };
 }
 
-/** Fecha a execução em curso e põe-na no topo do histórico (nada a fazer se não tiver grupos). */
-export function archiveCurrent(state: FastState, now: Date): FastState {
-  const cur = state.current;
+/** Fecha a execução em curso do anúncio e põe-na no topo do histórico (uma execução vazia só se apaga). */
+export function archiveRun(state: FastState, adId: string, now: Date): FastState {
+  const cur = state.runs[adId];
   if (!cur) return state;
-  if (!cur.entries.length) return { ...state, current: null };
+  const runs = { ...state.runs };
+  delete runs[adId];
+  if (!cur.entries.length) return { ...state, runs };
   const closed: FastRun = { ...cur, endedAt: now.toISOString() };
-  return { ...state, current: null, history: [closed, ...state.history].slice(0, HISTORY_LIMIT) };
+  return { ...state, runs, history: [closed, ...state.history].slice(0, HISTORY_LIMIT) };
 }
 
-/** O número da próxima execução (continua a contagem do histórico). */
-export function nextRunNumber(state: Pick<FastState, "current" | "history">): number {
-  const all = [state.current, ...state.history].filter((r): r is FastRun => !!r);
-  return all.reduce((n, r) => Math.max(n, r.number), 0) + 1;
+/** O número da próxima execução deste anúncio (cada anúncio conta as suas). */
+export function nextRunNumber(state: Pick<FastState, "runs" | "history">, adId: string): number {
+  return allRuns(state)
+    .filter((r) => r.adId === adId)
+    .reduce((n, r) => Math.max(n, r.number), 0) + 1;
 }

@@ -75,28 +75,99 @@ test('valor escrito à mão', () => {
   assert.equal(ff.parsePrice('abc'), null);
 });
 
-test('estado guardado: limpa o inválido e o histórico recebe a execução', () => {
-  assert.deepEqual(JSON.parse(JSON.stringify(ff.parseFastState('{lixo'))), JSON.parse(JSON.stringify(ff.EMPTY_FAST_STATE)));
-  const ad = { id: 'a1', url: 'https://www.facebook.com/marketplace/item/1', name: 'BMW', price: 1000, type: 'car', createdAt: '2026-12-10T10:00:00Z' };
-  const bad = { id: 'a2', url: 'https://evil.example/x', name: 'X', type: 'car' };
-  const run = {
-    id: 'r1', number: 1, adId: 'a1', adName: 'BMW', adUrl: ad.url, adType: 'car', startedAt: '2026-12-10T10:00:00Z', endedAt: null,
-    entries: [{ groupKey: 'c1', groupName: 'Carros', groupUrl: null, status: 'confirmed', reason: '', at: '2026-12-10T10:01:00Z' }, { groupKey: 'x', groupName: 'X', status: 'nope' }],
-  };
-  const s = ff.parseFastState(JSON.stringify({ ads: [ad, bad], selectedAdId: 'a1', current: run, batchSize: 999 }));
-  assert.equal(s.ads.length, 1);
-  assert.equal(s.batchSize, ff.MAX_BATCH);
-  assert.equal(s.current.entries.length, 1);
-  assert.equal(ff.nextRunNumber(s), 2);
+const F = (o = {}) => ({ ...JSON.parse(JSON.stringify(ff.DEFAULT_FAST_FILTERS)), ...o });
+const adCar = { id: 'a1', url: 'https://www.facebook.com/marketplace/item/1', name: 'BMW', price: 1000, type: 'car', createdAt: '2026-12-10T10:00:00Z', filters: F(), batchSize: 3 };
 
-  const archived = ff.archiveCurrent(s, new Date('2026-12-10T11:00:00Z'));
-  assert.equal(archived.current, null);
-  assert.equal(archived.history.length, 1);
+test('estado antigo (uma execução, filtros gerais) passa para um separador por anúncio', () => {
+  assert.deepEqual(JSON.parse(JSON.stringify(ff.parseFastState('{lixo'))), JSON.parse(JSON.stringify(ff.EMPTY_FAST_STATE)));
+  const old = {
+    ads: [{ id: 'a1', url: adCar.url, name: 'BMW', price: 1000, type: 'car' }, { id: 'a2', url: 'https://evil.example/x', name: 'X', type: 'car' }],
+    selectedAdId: 'a1',
+    filters: { general: false },
+    batchSize: 999,
+    current: {
+      id: 'r1', number: 1, adId: 'a1', adName: 'BMW', adUrl: adCar.url, adType: 'car', startedAt: '2026-12-10T10:00:00Z', endedAt: null,
+      entries: [{ groupKey: 'c1', groupName: 'Carros', groupUrl: null, status: 'confirmed', reason: '', at: '2026-12-10T10:01:00Z' }, { groupKey: 'x', groupName: 'X', status: 'nope' }],
+    },
+  };
+  const s = ff.parseFastState(JSON.stringify(old));
+  assert.equal(s.ads.length, 1);
+  assert.equal(s.ads[0].batchSize, ff.MAX_BATCH);
+  assert.equal(s.ads[0].filters.general, false);
+  assert.equal(s.ads[0].filters.dedicated, true);
+  assert.equal(s.runs.a1.entries.length, 1);
+  assert.equal(ff.nextRunNumber(s, 'a1'), 2);
+  assert.equal(ff.nextRunNumber(s, 'outro'), 1, 'cada anúncio conta as suas execuções');
+});
+
+test('começar de novo: a execução do anúncio vai para o histórico; vazia só se apaga', () => {
+  const run = { id: 'r1', number: 1, adId: 'a1', adName: 'BMW', adUrl: adCar.url, adType: 'car', startedAt: '2026-12-10T10:00:00Z', endedAt: null,
+    entries: [{ groupKey: 'c1', groupName: 'Carros', groupUrl: null, status: 'confirmed', reason: '', at: '2026-12-10T10:01:00Z' }] };
+  const s = { ...ff.EMPTY_FAST_STATE, ads: [adCar], runs: { a1: run } };
+  const archived = ff.archiveRun(s, 'a1', new Date('2026-12-10T11:00:00Z'));
+  assert.equal(archived.runs.a1, undefined);
   assert.equal(archived.history[0].endedAt, '2026-12-10T11:00:00.000Z');
-  assert.equal(ff.nextRunNumber(archived), 2);
-  // Uma execução vazia não vai para o histórico.
-  const empty = ff.archiveCurrent({ ...archived, current: { ...run, id: 'r2', number: 2, entries: [] } }, new Date());
+  assert.equal(ff.nextRunNumber(archived, 'a1'), 2);
+  const empty = ff.archiveRun({ ...archived, runs: { a1: { ...run, id: 'r2', number: 2, entries: [] } } }, 'a1', new Date());
   assert.equal(empty.history.length, 1);
+  assert.equal(empty.runs.a1, undefined);
+});
+
+test('análise: por anúncio e geral (publicadas, hoje, sucesso, por dia)', () => {
+  const at = '2026-12-10T10:01:00Z';
+  const e = (groupKey, status, when = at) => ({ groupKey, groupName: groupKey, groupUrl: null, status, reason: '', at: when });
+  const run = (id, entries) => ({ id, number: 1, adId: 'a1', adName: 'BMW', adUrl: adCar.url, adType: 'car', startedAt: at, endedAt: null, entries });
+  const s = {
+    ...ff.EMPTY_FAST_STATE,
+    ads: [adCar],
+    groups,
+    runs: { a1: run('r2', [e('c1', 'confirmed'), e('v1', 'failed')]) },
+    history: [run('r1', [e('c1', 'confirmed', '2026-12-08T10:00:00Z'), e('b1', 'pending', '2026-12-08T10:05:00Z')])],
+    joins: [{ key: 'g', name: 'G', url: 'https://www.facebook.com/groups/g/', query: 'carros', status: 'joined', reason: '', at }],
+  };
+  const st = ff.adStats(s, adCar);
+  assert.equal(st.published, 3);
+  assert.equal(st.reached, 2, 'c1 conta uma vez');
+  assert.equal(st.eligible, 4);
+  assert.equal(st.failed, 1);
+  const ov = ff.overview(s, new Date('2026-12-10T20:00:00Z'));
+  assert.equal(ov.published, 3);
+  assert.equal(ov.today, 1);
+  assert.equal(ov.successRate, 75);
+  assert.equal(ov.joined, 1);
+  assert.equal(ov.perDay.length, 14);
+  assert.equal(ov.perDay.at(-1).published, 1);
+  assert.equal(ov.perDay.at(-3).published, 2);
+});
+
+test('aderir: só grupos novos com a palavra-chave; entra na lista quem entrou', () => {
+  const found = [
+    { key: 'n1', name: 'Carros usados Lisboa', url: 'https://www.facebook.com/groups/n1/', privacy: 'public', info: '', state: 'join' },
+    { key: 'c1', name: 'Carros usados Porto', url: 'https://www.facebook.com/groups/c1/', privacy: 'public', info: '', state: 'join' },
+    { key: 'n2', name: 'Carros e imóveis', url: 'https://www.facebook.com/groups/n2/', privacy: 'public', info: '', state: 'member' },
+    { key: 'n3', name: 'Carros clássicos', url: 'https://www.facebook.com/groups/n3/', privacy: 'public', info: '', state: 'join' },
+    { key: 'n4', name: 'Bicicletas', url: 'https://www.facebook.com/groups/n4/', privacy: 'public', info: '', state: 'join' },
+  ];
+  const c = ff.fastJoinCandidates(found, 'carros', [{ key: 'n3', status: 'requested' }], groups).map((g) => g.key);
+  assert.deepEqual(c, ['n1']);
+  const after = ff.addJoinedGroup(groups, { key: 'n1', name: 'Carros usados Lisboa', url: 'https://www.facebook.com/groups/n1/', status: 'joined' });
+  assert.equal(after.length, groups.length + 1);
+  assert.equal(ff.addJoinedGroup(groups, { key: 'n9', name: 'X', url: 'https://www.facebook.com/groups/n9/', status: 'requested' }).length, groups.length);
+});
+
+test('horários: só os válidos; partilhar exige um anúncio que exista', () => {
+  const id = '33333333-3333-4333-8333-333333333333';
+  const s = ff.parseFastState(JSON.stringify({
+    ads: [adCar],
+    schedules: [
+      { id, kind: 'share', adId: 'a1', at: '21:00', weekdays: [1, 3], enabled: true },
+      { id: '44444444-4444-4444-8444-444444444444', kind: 'share', adId: 'nao-existe', at: '21:00', weekdays: [1] },
+      { id: '55555555-5555-4555-8555-555555555555', kind: 'join', at: '25:00', weekdays: [1] },
+      { id: 'curto', kind: 'join', at: '09:00', weekdays: [1] },
+    ],
+  }));
+  assert.deepEqual(s.schedules.map((x) => x.id), [id]);
+  assert.deepEqual(JSON.parse(JSON.stringify(ff.schedulesForExtension(s.schedules))), [{ id, at: '21:00', weekdays: [1, 3], enabled: true }]);
 });
 
 // ---------------------------------------------------------------------------
@@ -110,16 +181,27 @@ async function bootFast({ origins = [] } = {}) {
   const event = () => ({ addListener() {}, removeListener() {} });
   const chrome = {
     runtime: { id: 'ext', getManifest: () => ({ version: '0.1.0' }), onMessage: { addListener: (fn) => listeners.push(fn) } },
-    storage: { local: { get: async (k) => (k in store ? { [k]: store[k] } : {}), set: async (v) => Object.assign(store, v) } },
+    storage: {
+      local: {
+        get: async (keys) => {
+          const out = {};
+          for (const k of Array.isArray(keys) ? keys : [keys]) if (k in store) out[k] = JSON.parse(JSON.stringify(store[k]));
+          return out;
+        },
+        set: async (v) => Object.assign(store, JSON.parse(JSON.stringify(v))),
+      },
+    },
     cookies: { get: async ({ name }) => (name === 'c_user' ? { value: '123' } : null) },
     windows: { create: async (o) => { windows.push(o.url); throw new Error('stop'); } },
     tabs: { onUpdated: event(), onRemoved: event(), get: async () => ({}), update: async () => {} },
     scripting: { executeScript: async () => [] },
+    alarms: { create() {}, onAlarm: { addListener() {} } },
   };
-  vm.runInNewContext(await readFile('extension-fast/background.js', 'utf8'), { chrome, URL, setTimeout, clearTimeout, console });
+  const ctx = { chrome, URL, setTimeout, clearTimeout, console, Intl, Date };
+  vm.runInNewContext(await readFile('extension-fast/background.js', 'utf8'), ctx);
   const send = (msg, origin) =>
     new Promise((resolve) => listeners[0](msg, { id: 'ext', tab: { id: 1 }, origin, url: `${origin}/admin/partilhas/fast` }, (r) => resolve(JSON.parse(JSON.stringify(r)))));
-  return { send, windows };
+  return { send, windows, store, ctx };
 }
 
 await test('extensão Fast: só sites autorizados e só links do Facebook', async () => {
@@ -133,7 +215,24 @@ await test('extensão Fast: só sites autorizados e só links do Facebook', asyn
   const r = await on.send({ type: 'share', payload: { adUrl: 'https://evil.example/x', groupName: 'G' } }, site);
   assert.equal(r.result.status, 'failed');
   assert.equal(on.windows.length, 0);
-  assert.equal((await on.send({ type: 'setSchedules', payload: {} }, site)).error, 'Pedido desconhecido.');
+  assert.equal((await on.send({ type: 'outro' }, site)).error, 'Pedido desconhecido.');
+  assert.equal((await on.send({ type: 'joinGroup', payload: { query: 'carros', groupKey: '../x' } }, site)).result.status, 'failed');
+});
+
+await test('extensão Fast: guarda os horários e abre a página Fast à hora certa', async () => {
+  const site = 'https://coremotors.example';
+  const sid = '22222222-2222-4222-8222-222222222222';
+  const opened = [];
+  const ext = await bootFast({ origins: [site] });
+  ext.ctx.chrome.tabs.create = async (o) => opened.push(o.url);
+  const r = await ext.send({ type: 'setSchedules', payload: { items: [{ id: sid, at: '18:00', weekdays: [0, 1, 2, 3, 4, 5, 6], enabled: true }, { id: 'lixo', at: '99:00', weekdays: [] }] } }, site);
+  assert.equal(r.result.saved, 1);
+  ext.ctx.lisbonNow = () => ({ weekday: 3, minutes: 18 * 60 + 5, day: '2026-12-10' });
+  vm.runInNewContext('lisbonNow = globalThis.lisbonNow', ext.ctx);
+  await vm.runInNewContext('tick()', ext.ctx);
+  assert.deepEqual(opened, [`${site}/admin/partilhas/fast?auto=${sid}`]);
+  await vm.runInNewContext('tick()', ext.ctx);
+  assert.equal(opened.length, 1, 'uma vez por dia');
 });
 
 test('a ponte Fast usa mensagens próprias (não colide com a extensão Low)', async () => {

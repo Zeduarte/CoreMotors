@@ -3,7 +3,8 @@
 // A versão simples das partilhas: a página Partilhas → Fast manda, um a um, os
 // grupos do lote; para cada um a extensão abre o anúncio, «Partilhar → Grupo»,
 // escolhe o grupo e publica, e devolve o resultado. Também lê a lista de grupos
-// da conta. Os cliques em cada página do Facebook estão em fb-page.js (o mesmo
+// da conta, procura grupos novos por palavra-chave e adere, e abre a página à
+// hora dos horários. Os cliques em cada página do Facebook estão em fb-page.js (o mesmo
 // da extensão «CoreMotors Partilhas», copiado por scripts/build-extension.mjs).
 //
 // Segurança:
@@ -66,12 +67,16 @@ async function handle(msg, sender) {
 
   if (msg && msg.type === "hello") return { ok: true, result: { version: VERSION, paired, fbUserId: paired ? await fbUserId() : null } };
   if (!paired) return { ok: false, code: "not_paired", error: "Este site não está autorizado na extensão Fast." };
+  // Os horários não usam o Facebook: respondem mesmo a meio de outro pedido.
+  if (msg.type === "setSchedules") return { ok: true, result: await setSchedules(origin, msg.payload || {}) };
   if (job) return { ok: false, error: "A extensão Fast já está a meio de outro pedido. Espere que termine." };
 
   job = msg.type;
   try {
     if (msg.type === "readGroups") return { ok: true, result: await readGroups() };
     if (msg.type === "share") return { ok: true, result: await share(msg.payload || {}) };
+    if (msg.type === "searchGroups") return { ok: true, result: await searchGroups(msg.payload || {}) };
+    if (msg.type === "joinGroup") return { ok: true, result: await joinGroup(msg.payload || {}) };
     return { ok: false, error: "Pedido desconhecido." };
   } finally {
     job = null;
@@ -217,4 +222,125 @@ async function share({ adUrl, groupName, groupUrl }) {
     };
   }
   return { status: "failed", reason: "Não submetido: o botão Publicar não apareceu.", stop: false };
+}
+
+// ---------------------------------------------------------------------------
+// Procurar grupos e aderir
+// ---------------------------------------------------------------------------
+
+function searchUrl(query) {
+  return `${FB}/search/groups/?q=${encodeURIComponent(query)}`;
+}
+
+function cleanQuery(value) {
+  const q = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  return q.length >= 2 && q.length <= 80 ? q : null;
+}
+
+async function searchGroups({ query, max }) {
+  const q = cleanQuery(query);
+  if (!q) throw new Error("Palavra-chave inválida.");
+  const id = await fbUserId();
+  if (!id) throw new Error("Este Chrome não tem sessão no Facebook. Inicie sessão em facebook.com e tente de novo.");
+  const tabId = await openWork(searchUrl(q));
+  await sleep(2500);
+  await inject(tabId);
+  await bringToFront();
+  const r = await call(tabId, "scanSearch", [Math.max(1, Math.min(200, Number(max) || 30))]);
+  if (r.error) throw new Error(r.error);
+  return { fbUserId: id, groups: Array.isArray(r.groups) ? r.groups : [] };
+}
+
+const JOIN_STATUSES = new Set(["joined", "requested", "questions", "member", "limited", "failed"]);
+
+async function joinGroup({ query, groupKey }) {
+  const q = cleanQuery(query);
+  if (!q || typeof groupKey !== "string" || !/^[\w.-]{1,220}$/.test(groupKey))
+    return { status: "failed", reason: "Pedido inválido.", stop: false };
+  if (!(await fbUserId())) return { status: "limited", reason: "Este Chrome não tem sessão no Facebook.", stop: true };
+  const tabId = await openWork(searchUrl(q));
+  await sleep(2500);
+  await inject(tabId);
+  await bringToFront();
+  const r = await call(tabId, "joinFromSearch", [groupKey]);
+  if (r.error) return { status: "failed", reason: `Não aderiu: ${r.error}`, stop: false };
+  return {
+    status: JOIN_STATUSES.has(r.status) ? r.status : "failed",
+    reason: String(r.reason || "").slice(0, 1000),
+    stop: !!r.stop,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Horários automáticos
+// ---------------------------------------------------------------------------
+//
+// A página Partilhas → Fast manda os seus horários (setSchedules). Um alarme
+// de minuto a minuto vê se algum está na hora (hora de Lisboa) e abre a página
+// Fast desse site com ?auto=<id>: é ela que faz o trabalho e o grava. Precisa do Chrome aberto; um horário que passou com o Chrome fechado
+// ainda corre se o Chrome abrir até 2 horas depois.
+
+const LATE_MINUTES = 120;
+
+/** Dia da semana (0 = domingo), minutos do dia e data «AAAA-MM-DD», em Lisboa. */
+function lisbonNow(date) {
+  const parts = {};
+  for (const p of new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Lisbon",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    weekday: "short",
+    hourCycle: "h23",
+  }).formatToParts(date))
+    parts[p.type] = p.value;
+  const weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(parts.weekday);
+  return { weekday, minutes: Number(parts.hour) * 60 + Number(parts.minute), day: `${parts.year}-${parts.month}-${parts.day}` };
+}
+
+/** O horário está na hora agora (e ainda não correu hoje)? */
+function isDue(item, now, ranOn) {
+  if (!item || !item.enabled || !Array.isArray(item.weekdays) || !item.weekdays.includes(now.weekday)) return false;
+  const m = /^(\d{2}):(\d{2})$/.exec(item.at || "");
+  if (!m) return false;
+  const at = Number(m[1]) * 60 + Number(m[2]);
+  return now.minutes >= at && now.minutes <= at + LATE_MINUTES && ranOn !== now.day;
+}
+
+function cleanSchedule(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = typeof raw.id === "string" && /^[0-9a-f-]{36}$/i.test(raw.id) ? raw.id : null;
+  const at = typeof raw.at === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.at) ? raw.at : null;
+  const weekdays = Array.isArray(raw.weekdays) ? raw.weekdays.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6) : [];
+  if (!id || !at || !weekdays.length) return null;
+  return { id, at, weekdays, enabled: raw.enabled !== false };
+}
+
+async function setSchedules(origin, { items }) {
+  const list = (Array.isArray(items) ? items : []).map(cleanSchedule).filter(Boolean).slice(0, 50);
+  await chrome.storage.local.set({ schedules: list.length ? { origin, items: list } : null });
+  return { saved: list.length };
+}
+
+async function tick() {
+  if (job) return;
+  const { schedules, ranOn = {} } = await chrome.storage.local.get(["schedules", "ranOn"]);
+  if (!schedules || !(await allowedOrigins()).includes(schedules.origin)) return;
+  const now = lisbonNow(new Date());
+  for (const item of schedules.items || []) {
+    if (!isDue(item, now, ranOn[item.id])) continue;
+    ranOn[item.id] = now.day;
+    await chrome.storage.local.set({ ranOn });
+    await chrome.tabs.create({ url: `${schedules.origin}/admin/partilhas/fast?auto=${encodeURIComponent(item.id)}`, active: true });
+    return; // um de cada vez: o próximo no minuto seguinte
+  }
+}
+
+if (chrome.alarms) {
+  chrome.alarms.create("cm-fast-tick", { periodInMinutes: 1 });
+  chrome.alarms.onAlarm.addListener((a) => {
+    if (a.name === "cm-fast-tick") void tick();
+  });
 }
