@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import type { Database } from "./database.types";
+import { PROFILE_PROBLEM_PARAM, PROFILE_PROBLEM_VALUE } from "@/lib/login-problem";
 
 /**
  * Middleware de sessão: refresca o token do Supabase em cada request e protege
@@ -53,8 +54,12 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  // Já autenticado a tentar ver o login → dashboard.
-  if (isLogin && user) {
+  // Já autenticado a tentar ver o login → dashboard. Menos quando foi o
+  // backoffice que o mandou para lá por não conseguir ler o perfil: voltar ao
+  // `/admin` fazia um ciclo (ERR_TOO_MANY_REDIRECTS). O login diz a causa.
+  const profileProblem =
+    request.nextUrl.searchParams.get(PROFILE_PROBLEM_PARAM) === PROFILE_PROBLEM_VALUE;
+  if (isLogin && user && !profileProblem) {
     const url = request.nextUrl.clone();
     url.pathname = "/admin";
     url.search = "";

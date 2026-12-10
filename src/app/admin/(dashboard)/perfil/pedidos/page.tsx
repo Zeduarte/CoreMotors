@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { PROFILE_PROBLEM_LOGIN } from "@/lib/login-problem";
 import { getCurrentProfile } from "@/lib/admin-queries";
 import { getManagedBalances, getPendingRequests } from "@/lib/leave-queries";
 import { LeaveRequests } from "@/components/admin/LeaveRequests";
@@ -18,7 +19,7 @@ export default async function LeaveRequestsPage({
   searchParams: Promise<{ ano?: string }>;
 }) {
   const me = await getCurrentProfile();
-  if (!me) redirect("/admin/login");
+  if (!me) redirect(PROFILE_PROBLEM_LOGIN);
   // Só quem decide férias entra aqui; os outros nem veem o separador.
   if (me.role !== "admin" && me.role !== "chefe") redirect("/admin/perfil");
 

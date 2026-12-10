@@ -494,7 +494,7 @@ test('middleware: o link de convite abre sem sessão; o resto do backoffice cont
   const { updateSession } = load('src/lib/supabase/middleware.ts');
   const request = (path) => ({
     cookies: { getAll: () => [], set() {} },
-    nextUrl: { pathname: path, search: '', clone: () => new URL(`http://localhost${path}`) },
+    nextUrl: { pathname: path, search: '', searchParams: new URLSearchParams(), clone: () => new URL(`http://localhost${path}`) },
   });
   assert.equal((await updateSession(request(`/admin/convite/${TOKEN}`))).kind, 'next');
   for (const path of ['/admin/carros', '/admin/convite', `/admin/convite/${TOKEN}/outra`]) {

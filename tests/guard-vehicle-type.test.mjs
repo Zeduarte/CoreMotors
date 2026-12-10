@@ -89,7 +89,8 @@ await test("o admin e quem não tem restrição acedem aos dois tipos", async ()
 
 await test("sem sessão vai para o login e uma lista vazia não pede nada", async () => {
   profile = null;
-  await assert.rejects(() => requireVehicleType("car"), /redirect:\/admin\/login$/);
-  await assert.rejects(() => requireCarsAccess(["car-1"]), /redirect:\/admin\/login$/);
+  // Com `?erro=perfil`: o middleware deixa abrir o login (sem ciclo) e a página diz porquê.
+  await assert.rejects(() => requireVehicleType("car"), /redirect:\/admin\/login\?erro=perfil$/);
+  await assert.rejects(() => requireCarsAccess(["car-1"]), /redirect:\/admin\/login\?erro=perfil$/);
   await requireCarsAccess([]);
 });

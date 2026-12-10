@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { PROFILE_PROBLEM_LOGIN } from "@/lib/login-problem";
 import { getCurrentProfile } from "@/lib/admin-queries";
 import { getBalance, getCompanyDayRows, getCompanyDays, getLeaveDays } from "@/lib/leave-queries";
 import { LeaveCalendar } from "@/components/admin/LeaveCalendar";
@@ -19,7 +20,7 @@ export default async function MyLeavePage({
   searchParams: Promise<{ ano?: string }>;
 }) {
   const me = await getCurrentProfile();
-  if (!me) redirect("/admin/login");
+  if (!me) redirect(PROFILE_PROBLEM_LOGIN);
 
   const disponiveis = anos();
   const pedido = Number((await searchParams).ano);

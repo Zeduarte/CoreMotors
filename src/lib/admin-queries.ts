@@ -35,19 +35,53 @@ function tallyBrands(makes: string[]): { name: string; value: number }[] {
   return [...m.values()].sort((a, b) => b.value - a.value);
 }
 
-/** Perfil (role) do utilizador autenticado. */
-export async function getCurrentProfile(): Promise<ProfileRow | null> {
+export interface ProfileRead {
+  /** O Supabase reconheceu a sessão. */
+  signedIn: boolean;
+  profile: ProfileRow | null;
+  /**
+   * Porque não há perfil: o código e a mensagem do Supabase, `sem-perfil` (a
+   * conta não tem linha em `profiles`) ou o código do erro de sessão. Nunca o
+   * email nem o nome.
+   */
+  problem: string | null;
+}
+
+/**
+ * O perfil do utilizador autenticado e, se não houver, porquê. O erro da
+ * leitura vai para os logs: engolido, uma sessão sem perfil legível parecia
+ * «sem sessão» e o backoffice entrava num ciclo de redirecionamentos.
+ */
+export async function readCurrentProfile(): Promise<ProfileRead> {
   const supabase = await createClient();
   const {
     data: { user },
+    error: authError,
   } = await supabase.auth.getUser();
-  if (!user) return null;
-  const { data } = await supabase
+  if (!user) {
+    const problem = authError ? String(authError.code ?? authError.status ?? "sessao") : null;
+    return { signedIn: false, profile: null, problem };
+  }
+  const { data, error } = await supabase
     .from("profiles")
     .select("*")
     .eq("id", user.id)
     .maybeSingle();
-  return data ?? null;
+  if (error) {
+    const problem = `${error.code ?? "sem código"}: ${error.message ?? ""}`.trim();
+    console.warn(`perfil: o Supabase recusou a leitura (${problem})`);
+    return { signedIn: true, profile: null, problem };
+  }
+  if (!data) {
+    console.warn("perfil: a conta tem sessão mas não tem perfil (profiles)");
+    return { signedIn: true, profile: null, problem: "sem-perfil" };
+  }
+  return { signedIn: true, profile: data, problem: null };
+}
+
+/** Perfil (role) do utilizador autenticado. */
+export async function getCurrentProfile(): Promise<ProfileRow | null> {
+  return (await readCurrentProfile()).profile;
 }
 
 /**
