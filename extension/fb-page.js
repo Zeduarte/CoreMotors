@@ -355,6 +355,29 @@
       .filter(Boolean)
       .join(" | ");
 
+  /**
+   * Links de publicações em grupos que estão na página (o aviso do Facebook
+   * depois de Publicar costuma trazer «Ver publicação»). Normalizados para
+   * https://www.facebook.com/groups/<grupo>/posts/<id>/.
+   */
+  function postLinks() {
+    const out = [];
+    for (const a of document.querySelectorAll("a[href]")) {
+      let u;
+      try {
+        u = new URL(a.href, location.href);
+      } catch {
+        continue;
+      }
+      if (!/(^|\.)facebook\.com$/.test(u.hostname)) continue;
+      const m = u.pathname.match(/^\/groups\/([^/]+)\/(?:posts|permalink)\/(\d+)/);
+      if (m) out.push(`https://www.facebook.com/groups/${m[1]}/posts/${m[2]}/`);
+      else if (u.pathname === "/permalink.php" && u.searchParams.get("story_fbid") && u.searchParams.get("id"))
+        out.push(`https://www.facebook.com/permalink.php?story_fbid=${u.searchParams.get("story_fbid")}&id=${u.searchParams.get("id")}`);
+    }
+    return out;
+  }
+
   async function shareToGroup(groupName, groupUrl) {
     const wantedKey = groupUrl ? groupKeyOf(groupUrl) : "";
     if (loggedOut()) return { status: "attention", reason: "A sessão do Facebook não está iniciada neste Chrome.", stop: true };
@@ -471,6 +494,18 @@
     const baseline = bodyText();
     const before = { ok: count(CONFIRMED, baseline), pending: count(PENDING, baseline), toast: toastText() };
     const composer = post.closest('[role="dialog"]');
+    // Os links de publicações que já lá estavam (o anúncio pode ter alguns): só conta um novo.
+    const oldLinks = new Set(postLinks());
+    const newLink = () => postLinks().find((l) => !oldLinks.has(l)) || null;
+    // Depois de confirmado, uns segundos para o aviso com «Ver publicação» aparecer.
+    const withLink = async (r) => {
+      let link = newLink();
+      for (let i = 0; !link && i < 6; i++) {
+        await sleep(500);
+        link = newLink();
+      }
+      return link ? { ...r, postUrl: link } : r;
+    };
     click(post);
 
     // 5. O que o Facebook respondeu (até 45 s). Sinais, por ordem: limite ou
@@ -493,12 +528,15 @@
       const composerOpen = (composer && isVisible(composer)) || dialogs().some((d) => /^(criar publica|create post)/i.test(firstLine(d)) && clickables(d).length > 3);
       if (composer && !closedAt && !composerOpen) closedAt = Date.now();
       if (closedAt && composerOpen) closedAt = 0;
+      // Apareceu o link da publicação nova: está publicada.
+      const link = newLink();
+      if (link) return { status: "confirmed", reason: "Publicado (o Facebook mostrou o link da publicação).", stop: false, postUrl: link };
       if (closedAt && Date.now() - closedAt > 6000)
-        return {
+        return withLink({
           status: "confirmed",
           reason: "O Facebook aceitou a publicação (a janela fechou sem erro). Se o grupo exigir aprovação, fica pendente lá.",
           stop: false,
-        };
+        });
       await sleep(700); // o aviso do Facebook («enviado para aprovação») só fica uns 4 s
       if (postingLimit())
         return {
@@ -510,14 +548,16 @@
       const now = bodyText();
       if (count(PENDING, now) > before.pending)
         return { status: "pending", reason: "Submetido para aprovação dos administradores do grupo.", stop: false };
-      if (count(CONFIRMED, now) > before.ok) return { status: "confirmed", reason: "Confirmação vista no Facebook.", stop: false };
+      if (count(CONFIRMED, now) > before.ok) return withLink({ status: "confirmed", reason: "Confirmação vista no Facebook.", stop: false });
       const toast = toastText();
       if (toast !== before.toast && TOAST.test(toast) && !PENDING.test(toast))
-        return { status: "confirmed", reason: `Confirmação vista no Facebook: «${toast.slice(0, 120)}»`, stop: false };
+        return withLink({ status: "confirmed", reason: `Confirmação vista no Facebook: «${toast.slice(0, 120)}»`, stop: false });
     }
+    // Sem aviso nenhum. Fica «Por confirmar» (não volta a ser tentado sozinho);
+    // a página Partilhas decide se a fila segue (só pára se se repetir).
     return {
       status: "uncertain",
-      reason: "Carreguei em Publicar, mas não vi a confirmação do Facebook. Verifique este grupo antes de voltar a tentar. A fila parou.",
+      reason: "Carreguei em Publicar, mas não vi a confirmação do Facebook. Verifique este grupo antes de voltar a tentar.",
       stop: true,
     };
   }

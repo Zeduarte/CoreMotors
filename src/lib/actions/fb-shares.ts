@@ -280,6 +280,14 @@ const attemptSchema = z.object({
     .trim()
     .max(5000)
     .transform((v) => v.slice(0, 1000) || null),
+  // O link da publicação no grupo (só do Facebook).
+  postUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .regex(/^https:\/\/(www|web|m)\.facebook\.com\/\S+$/)
+    .optional()
+    .nullable(),
 });
 
 /** Grava o resultado de uma tentativa (o que a extensão disse). */
@@ -289,15 +297,21 @@ export async function recordShareAttempt(input: {
   adId: string;
   status: FbShareStatus;
   reason: string;
+  postUrl?: string | null;
 }): Promise<SharesResult> {
   await requireSection("partilhas");
   const parsed = attemptSchema.safeParse(input);
   if (!parsed.success || !RECORDABLE.includes(parsed.data.status)) return { ok: false, error: "Resultado inválido." };
   const v = parsed.data;
   const supabase = await createClient();
-  const { error } = await supabase
-    .from("fb_share_attempts")
-    .insert({ account_id: v.accountId, group_id: v.groupId, ad_id: v.adId, status: v.status, reason: v.reason });
+  const row = { account_id: v.accountId, group_id: v.groupId, ad_id: v.adId, status: v.status, reason: v.reason };
+  let { error } = v.postUrl
+    ? await supabase.from("fb_share_attempts").insert({ ...row, post_url: v.postUrl })
+    : await supabase.from("fb_share_attempts").insert(row);
+  // Sem a migração 0058 a coluna do link não existe: grava-se o resto (a fila não pára por isso).
+  if (error && v.postUrl && /post_url/.test(error.message)) {
+    ({ error } = await supabase.from("fb_share_attempts").insert(row));
+  }
   if (error) return dbError("recordShareAttempt", error.message, "Não foi possível gravar o resultado.");
   revalidatePath(PATH);
   return { ok: true };

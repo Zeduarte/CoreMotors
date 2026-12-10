@@ -342,6 +342,8 @@ export function SharesPanel({
     setRunning(true);
     setProgress({ done: 0, total: list.length });
     addLog("—", "info", `A partilhar «${theAd.title}» em ${list.length} grupo(s), um de cada vez.`);
+    // «Por confirmar» seguidos: o primeiro deixa a fila seguir; o segundo pára-a.
+    let uncertainInARow = 0;
     try {
       for (let i = 0; i < list.length; i++) {
         if (stopRef.current) {
@@ -378,15 +380,26 @@ export function SharesPanel({
             adId: theAd.id,
             status: res.status,
             reason: res.reason,
+            postUrl: res.postUrl ?? null,
           });
           if (!saved.ok) {
             addLog(g.name, "attention", `${res.reason} — e não foi possível gravar no histórico: ${saved.error}. A fila parou.`);
             break;
           }
         }
-        addLog(g.name, res.status, res.reason);
+        // Sem a confirmação do Facebook (muitas vezes publicou, mas o aviso não
+        // apareceu): o grupo fica «Por confirmar» e não volta a ser tentado
+        // sozinho, por isso a fila pode seguir. Dois seguidos já é sinal de
+        // que algo mudou no Facebook: aí pára.
+        const uncertain = res.status === "uncertain";
+        uncertainInARow = uncertain ? uncertainInARow + 1 : 0;
+        const keepGoing = uncertain && uncertainInARow < 2 && i < list.length - 1;
+        const reason = uncertain
+          ? `${res.reason.replace(/\s*A fila parou\.?$/, "")} ${keepGoing ? "Fica «Por confirmar»; a fila segue (pára se voltar a acontecer)." : "A fila parou: dois grupos seguidos sem confirmação."}`
+          : res.reason;
+        addLog(g.name, res.status, res.postUrl ? `${reason} ${res.postUrl}` : reason);
         setProgress({ done: i + 1, total: list.length });
-        if (res.stop || res.status === "attention") break;
+        if (res.status === "attention" || (res.stop && !keepGoing)) break;
         if (i < list.length - 1) await wait(interval);
       }
     } finally {
@@ -1638,6 +1651,7 @@ function History({
   const [all, setAll] = useState(false);
   if (!attempts.length) return null;
   const groupName = new Map(groups.map((g) => [g.id, g.name]));
+  const groupUrl = new Map(groups.map((g) => [g.id, g.url]));
   const adTitle = new Map(ads.map((a) => [a.id, a.title]));
   const rows = all ? attempts : attempts.slice(0, 25);
   return (
@@ -1657,12 +1671,32 @@ function History({
           {rows.map((a) => (
             <tr key={a.id} className="border-t border-white/10 align-top">
               <td className="whitespace-nowrap p-3 text-paper/60">{when(a.created_at)}</td>
-              <td className="p-3 text-paper">{groupName.get(a.group_id) ?? "—"}</td>
+              <td className="p-3 text-paper">
+                {groupUrl.get(a.group_id) ? (
+                  <a href={groupUrl.get(a.group_id)!} target="_blank" rel="noopener noreferrer" className="hover:text-accent hover:underline">
+                    {groupName.get(a.group_id) ?? "—"}
+                  </a>
+                ) : (
+                  (groupName.get(a.group_id) ?? "—")
+                )}
+              </td>
               <td className="p-3 text-paper/70">{adTitle.get(a.ad_id) ?? "—"}</td>
               <td className="p-3">
                 <Badge status={a.status} />
               </td>
-              <td className="p-3 text-paper/60">{a.reason ?? ""}</td>
+              <td className="p-3 text-paper/60">
+                {a.reason ?? ""}
+                {a.post_url && (
+                  <a
+                    href={a.post_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="ml-2 inline-block whitespace-nowrap font-medium text-accent hover:underline"
+                  >
+                    Ver publicação ↗
+                  </a>
+                )}
+              </td>
             </tr>
           ))}
         </tbody>

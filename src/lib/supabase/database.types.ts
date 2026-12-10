@@ -558,6 +558,8 @@ export type FbShareAttemptRow = {
   ad_id: string;
   status: FbShareStatus;
   reason: string | null;
+  /** 0058: o link da publicação no grupo (quando o Facebook o mostrou). */
+  post_url: string | null;
   created_at: string;
 };
 type FbShareAttemptInsert = {
@@ -568,6 +570,7 @@ type FbShareAttemptInsert = {
   ad_id: string;
   status: FbShareStatus;
   reason?: string | null;
+  post_url?: string | null;
 };
 
 // ---- Partilhas: procurar grupos, categorias e horários (0056) ---------------
