@@ -113,6 +113,17 @@ test('começar de novo: a execução do anúncio vai para o histórico; vazia s�
   assert.equal(empty.runs.a1, undefined);
 });
 
+test('apagar uma execução do histórico: só essa sai; a execução em curso fica', () => {
+  const mk = (id, number) => ({ id, number, adId: 'a1', adName: 'BMW', adUrl: adCar.url, adType: 'car', startedAt: '2026-12-10T10:00:00Z', endedAt: '2026-12-10T11:00:00Z',
+    entries: [{ groupKey: 'c1', groupName: 'Carros', groupUrl: null, status: 'confirmed', reason: '', at: '2026-12-10T10:01:00Z' }] });
+  const cur = { ...mk('r3', 3), endedAt: null };
+  const s = { ...ff.EMPTY_FAST_STATE, ads: [adCar], runs: { a1: cur }, history: [mk('r2', 2), mk('r1', 1)] };
+  const out = ff.deleteHistoryRun(s, 'r2');
+  assert.deepEqual(out.history.map((r) => r.id), ['r1']);
+  assert.equal(out.runs.a1.id, 'r3');
+  assert.equal(ff.deleteHistoryRun(s, 'r3').history.length, 2, 'a execução em curso não está no histórico');
+});
+
 test('análise: por anúncio e geral (publicadas, hoje, sucesso, por dia)', () => {
   const at = '2026-12-10T10:01:00Z';
   const e = (groupKey, status, when = at) => ({ groupKey, groupName: groupKey, groupUrl: null, status, reason: '', at: when });

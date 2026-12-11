@@ -11,14 +11,33 @@
  * Aqui ficam só as regras (sem browser): que grupos servem a cada anúncio,
  * qual é o próximo lote e como se lê o estado guardado.
  */
-import { groupCategory, isFacebookUrl, manualGroupKey, normalizeName, type ShareResultStatus } from "@/lib/fb-shares";
-import { JOIN_DONE, isValidTime, pickJoinCandidates, type FoundGroup } from "@/lib/fb-discovery";
+import {
+  groupCategory,
+  isFacebookUrl,
+  manualGroupKey,
+  normalizeName,
+  type ShareResultStatus,
+} from "@/lib/fb-shares";
+import {
+  JOIN_DONE,
+  isValidTime,
+  pickJoinCandidates,
+  type FoundGroup,
+} from "@/lib/fb-discovery";
 import type { FbJoinStatus } from "@/lib/supabase/database.types";
 
 export type FastVehicleType = "car" | "motorcycle";
 
 /** O tipo do grupo, pelo nome. */
-export type FastGroupKind = "car" | "moto" | "both" | "general" | "untyped" | "classic" | "parts" | "other";
+export type FastGroupKind =
+  | "car"
+  | "moto"
+  | "both"
+  | "general"
+  | "untyped"
+  | "classic"
+  | "parts"
+  | "other";
 
 export const FAST_KIND_LABEL: Record<FastGroupKind, string> = {
   car: "Carros",
@@ -78,7 +97,11 @@ export const DEFAULT_FAST_FILTERS: FastFilters = {
  * vem dos filtros escolhidos. Grupos de outros artigos (imóveis, bilhetes…)
  * ficam sempre de fora.
  */
-export function isFastEligible(kind: FastGroupKind, type: FastVehicleType, filters: FastFilters): boolean {
+export function isFastEligible(
+  kind: FastGroupKind,
+  type: FastVehicleType,
+  filters: FastFilters,
+): boolean {
   switch (kind) {
     case "other":
       return false;
@@ -116,7 +139,9 @@ export function fastGroupKey(name: string): string {
 }
 
 /** O tipo do grupo: o escolhido à mão, senão o que o nome sugere. */
-export function effectiveKind(g: Pick<FastGroup, "name" | "kind">): FastGroupKind {
+export function effectiveKind(
+  g: Pick<FastGroup, "name" | "kind">,
+): FastGroupKind {
   return g.kind ?? fastGroupKind(g.name);
 }
 
@@ -139,25 +164,45 @@ export function emptyAccount(id: string): FastAccount {
  */
 export function mergePickerGroups(
   existing: readonly FastGroup[],
-  incoming: readonly { name: string; url?: string | null; privacy?: "public" | "private" | null }[],
+  incoming: readonly {
+    name: string;
+    url?: string | null;
+    privacy?: "public" | "private" | null;
+  }[],
   now: Date,
 ): { groups: FastGroup[]; added: number } {
   const byKey = new Map(existing.map((g) => [g.key, g] as const));
   const out = existing.map((g) => ({ ...g }));
   let added = 0;
   for (const raw of incoming) {
-    const name = String(raw?.name ?? "").replace(/\s+/g, " ").trim();
+    const name = String(raw?.name ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
     if (name.length < 2 || name.length > 200) continue;
     const key = fastGroupKey(name);
     const url = raw.url && isFacebookUrl(raw.url) ? raw.url : null;
-    const privacy = raw.privacy === "public" || raw.privacy === "private" ? raw.privacy : null;
+    const privacy =
+      raw.privacy === "public" || raw.privacy === "private"
+        ? raw.privacy
+        : null;
     const cur = byKey.get(key);
     if (cur) {
       const i = out.findIndex((g) => g.key === key);
-      out[i] = { ...out[i]!, url: url ?? out[i]!.url, privacy: privacy ?? out[i]!.privacy ?? null };
+      out[i] = {
+        ...out[i]!,
+        url: url ?? out[i]!.url,
+        privacy: privacy ?? out[i]!.privacy ?? null,
+      };
       continue;
     }
-    const g: FastGroup = { key, name, url, privacy, kind: null, addedAt: now.toISOString() };
+    const g: FastGroup = {
+      key,
+      name,
+      url,
+      privacy,
+      kind: null,
+      addedAt: now.toISOString(),
+    };
     byKey.set(key, g);
     out.push(g);
     added++;
@@ -225,7 +270,8 @@ export function isDone(status: FastStatus): boolean {
 
 export function doneKeys(run: Pick<FastRun, "entries"> | null): Set<string> {
   const keys = new Set<string>();
-  for (const e of run?.entries ?? []) if (isDone(e.status)) keys.add(e.groupKey);
+  for (const e of run?.entries ?? [])
+    if (isDone(e.status)) keys.add(e.groupKey);
   return keys;
 }
 
@@ -236,7 +282,10 @@ export function eligibleGroups<G extends FastGroup>(
   filters: FastFilters,
   excluded: ReadonlySet<string>,
 ): G[] {
-  return groups.filter((g) => !excluded.has(g.key) && isFastEligible(effectiveKind(g), type, filters));
+  return groups.filter(
+    (g) =>
+      !excluded.has(g.key) && isFastEligible(effectiveKind(g), type, filters),
+  );
 }
 
 /** O próximo lote: até `size` grupos que servem e ainda não foram tratados nesta execução. */
@@ -262,7 +311,10 @@ export const MAX_BATCH = 50;
  * «Por confirmar» isolado não (o Facebook às vezes não mostra o aviso), mas
  * dois seguidos sim.
  */
-export function shouldStop(result: { status: FastStatus; stop: boolean }, previous: FastStatus | null): boolean {
+export function shouldStop(
+  result: { status: FastStatus; stop: boolean },
+  previous: FastStatus | null,
+): boolean {
   if (result.status === "uncertain") return previous === "uncertain";
   return result.stop;
 }
@@ -294,7 +346,14 @@ export interface FastJoin {
   at: string;
 }
 
-const JOIN_STATUSES = new Set<string>(["joined", "requested", "questions", "member", "limited", "failed"]);
+const JOIN_STATUSES = new Set<string>([
+  "joined",
+  "requested",
+  "questions",
+  "member",
+  "limited",
+  "failed",
+]);
 
 /** Os grupos da pesquisa a tentar: não tratados antes, nem já na lista da conta, com a palavra-chave no nome. */
 export function fastJoinCandidates(
@@ -314,9 +373,16 @@ export function fastJoinCandidates(
 }
 
 /** Um grupo onde entrou (ou já era membro) passa a poder receber partilhas. */
-export function addJoinedGroup(groups: readonly FastGroup[], join: Pick<FastJoin, "key" | "name" | "url" | "status">): FastGroup[] {
+export function addJoinedGroup(
+  groups: readonly FastGroup[],
+  join: Pick<FastJoin, "key" | "name" | "url" | "status">,
+): FastGroup[] {
   if (join.status !== "joined" && join.status !== "member") return [...groups];
-  return mergePickerGroups(groups, [{ name: join.name, url: join.url }], new Date()).groups;
+  return mergePickerGroups(
+    groups,
+    [{ name: join.name, url: join.url }],
+    new Date(),
+  ).groups;
 }
 
 // ---------------------------------------------------------------------------
@@ -337,8 +403,15 @@ export interface FastSchedule {
 }
 
 /** O que a extensão precisa de cada horário (ela só abre a página à hora certa). */
-export function schedulesForExtension(list: readonly FastSchedule[]): { id: string; at: string; weekdays: number[]; enabled: boolean }[] {
-  return list.map(({ id, at, weekdays, enabled }) => ({ id, at, weekdays, enabled }));
+export function schedulesForExtension(
+  list: readonly FastSchedule[],
+): { id: string; at: string; weekdays: number[]; enabled: boolean }[] {
+  return list.map(({ id, at, weekdays, enabled }) => ({
+    id,
+    at,
+    weekdays,
+    enabled,
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -363,24 +436,42 @@ export function allRuns(state: Pick<FastState, "runs" | "history">): FastRun[] {
   return [...Object.values(state.runs), ...state.history];
 }
 
-export function adStats(state: FastState, ad: FastAd, account: FastAccount): AdStats {
+export function adStats(
+  state: FastState,
+  ad: FastAd,
+  account: FastAccount,
+): AdStats {
   const runs = allRuns(state).filter((r) => r.adId === ad.id);
   const entries = runs.flatMap((r) => r.entries);
-  const reached = new Set(entries.filter((e) => PUBLISHED.includes(e.status)).map((e) => e.groupKey));
+  const reached = new Set(
+    entries.filter((e) => PUBLISHED.includes(e.status)).map((e) => e.groupKey),
+  );
   return {
     attempts: entries.length,
     published: entries.filter((e) => PUBLISHED.includes(e.status)).length,
     pending: entries.filter((e) => e.status === "pending").length,
-    failed: entries.filter((e) => !PUBLISHED.includes(e.status) && e.status !== "uncertain").length,
+    failed: entries.filter(
+      (e) => !PUBLISHED.includes(e.status) && e.status !== "uncertain",
+    ).length,
     reached: reached.size,
-    eligible: eligibleGroups(account.groups, ad.type, ad.filters, new Set(account.excluded)).length,
+    eligible: eligibleGroups(
+      account.groups,
+      ad.type,
+      ad.filters,
+      new Set(account.excluded),
+    ).length,
     runs: runs.filter((r) => r.entries.length).length,
   };
 }
 
 /** «AAAA-MM-DD» em Lisboa. */
 export function lisbonDay(date: Date): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Lisbon", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Lisbon",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
 }
 
 export interface Overview {
@@ -396,7 +487,12 @@ export interface Overview {
   perDay: { day: string; label: string; published: number; other: number }[];
 }
 
-export function overview(state: FastState, account: FastAccount, now: Date, days = 14): Overview {
+export function overview(
+  state: FastState,
+  account: FastAccount,
+  now: Date,
+  days = 14,
+): Overview {
   const entries = allRuns(state).flatMap((r) => r.entries);
   const published = entries.filter((e) => PUBLISHED.includes(e.status));
   const today = lisbonDay(now);
@@ -406,7 +502,12 @@ export function overview(state: FastState, account: FastAccount, now: Date, days
     const d = new Date(now.getTime() - i * 86_400_000);
     const key = lisbonDay(d);
     index.set(key, perDay.length);
-    perDay.push({ day: key, label: `${key.slice(8, 10)}/${key.slice(5, 7)}`, published: 0, other: 0 });
+    perDay.push({
+      day: key,
+      label: `${key.slice(8, 10)}/${key.slice(5, 7)}`,
+      published: 0,
+      other: 0,
+    });
   }
   for (const e of entries) {
     const i = index.get(lisbonDay(new Date(e.at)));
@@ -418,8 +519,12 @@ export function overview(state: FastState, account: FastAccount, now: Date, days
     published: published.length,
     today: published.filter((e) => lisbonDay(new Date(e.at)) === today).length,
     attempts: entries.length,
-    successRate: entries.length ? Math.round((published.length / entries.length) * 100) : null,
-    joined: state.joins.filter((j) => j.status === "joined" || j.status === "requested").length,
+    successRate: entries.length
+      ? Math.round((published.length / entries.length) * 100)
+      : null,
+    joined: state.joins.filter(
+      (j) => j.status === "joined" || j.status === "requested",
+    ).length,
     groups: account.groups.length,
     runs: allRuns(state).filter((r) => r.entries.length).length,
     perDay,
@@ -466,28 +571,50 @@ export const EMPTY_FAST_STATE: FastState = {
 export const HISTORY_LIMIT = 200;
 export const JOINS_LIMIT = 1000;
 
-const str = (v: unknown, max = 500): string | null => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+const str = (v: unknown, max = 500): string | null =>
+  typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null;
 const STATUSES = new Set<string>(Object.keys(FAST_STATUS_LABEL));
 
-function cleanFilters(raw: unknown, fallback: FastFilters = DEFAULT_FAST_FILTERS): FastFilters {
-  const f = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const pick = (k: keyof FastFilters) => (typeof f[k] === "boolean" ? (f[k] as boolean) : fallback[k]);
-  return { dedicated: pick("dedicated"), general: pick("general"), untyped: pick("untyped"), classic: pick("classic"), parts: pick("parts") };
+function cleanFilters(
+  raw: unknown,
+  fallback: FastFilters = DEFAULT_FAST_FILTERS,
+): FastFilters {
+  const f = (raw && typeof raw === "object" ? raw : {}) as Record<
+    string,
+    unknown
+  >;
+  const pick = (k: keyof FastFilters) =>
+    typeof f[k] === "boolean" ? (f[k] as boolean) : fallback[k];
+  return {
+    dedicated: pick("dedicated"),
+    general: pick("general"),
+    untyped: pick("untyped"),
+    classic: pick("classic"),
+    parts: pick("parts"),
+  };
 }
 
 function cleanBatch(v: unknown, fallback = DEFAULT_BATCH): number {
   const n = Number(v);
-  return Number.isFinite(n) && n >= 1 ? Math.min(MAX_BATCH, Math.floor(n)) : fallback;
+  return Number.isFinite(n) && n >= 1
+    ? Math.min(MAX_BATCH, Math.floor(n))
+    : fallback;
 }
 
-function cleanAd(raw: unknown, legacy: { filters: FastFilters; batch: number }): FastAd | null {
+function cleanAd(
+  raw: unknown,
+  legacy: { filters: FastFilters; batch: number },
+): FastAd | null {
   const r = raw as Record<string, unknown> | null;
   if (!r || typeof r !== "object") return null;
   const id = str(r.id, 80);
   const url = str(r.url, 1000);
   const name = str(r.name, 200);
   if (!id || !url || !name || !isFacebookUrl(url)) return null;
-  const price = typeof r.price === "number" && Number.isFinite(r.price) && r.price > 0 ? r.price : null;
+  const price =
+    typeof r.price === "number" && Number.isFinite(r.price) && r.price > 0
+      ? r.price
+      : null;
   return {
     id,
     url,
@@ -512,8 +639,12 @@ function cleanGroup(raw: unknown): FastGroup | null {
     key: fastGroupKey(name),
     name,
     url: url && isFacebookUrl(url) ? url : null,
-    privacy: r.privacy === "public" || r.privacy === "private" ? r.privacy : null,
-    kind: typeof r.kind === "string" && KINDS.has(r.kind) ? (r.kind as FastGroupKind) : null,
+    privacy:
+      r.privacy === "public" || r.privacy === "private" ? r.privacy : null,
+    kind:
+      typeof r.kind === "string" && KINDS.has(r.kind)
+        ? (r.kind as FastGroupKind)
+        : null,
     addedAt: str(r.addedAt, 40) ?? undefined,
   };
 }
@@ -532,7 +663,9 @@ function cleanAccount(id: string, raw: unknown): FastAccount | null {
   return {
     id,
     groups,
-    excluded: (Array.isArray(r.excluded) ? r.excluded : []).filter((k): k is string => typeof k === "string").slice(0, 5000),
+    excluded: (Array.isArray(r.excluded) ? r.excluded : [])
+      .filter((k): k is string => typeof k === "string")
+      .slice(0, 5000),
     readAt: str(r.readAt, 40),
   };
 }
@@ -542,7 +675,13 @@ function cleanEntry(raw: unknown): FastEntry | null {
   if (!r || typeof r !== "object") return null;
   const groupKey = str(r.groupKey, 220);
   const groupName = str(r.groupName, 300);
-  if (!groupKey || !groupName || typeof r.status !== "string" || !STATUSES.has(r.status)) return null;
+  if (
+    !groupKey ||
+    !groupName ||
+    typeof r.status !== "string" ||
+    !STATUSES.has(r.status)
+  )
+    return null;
   const groupUrl = str(r.groupUrl, 500);
   const postUrl = str(r.postUrl, 500);
   return {
@@ -567,15 +706,21 @@ function cleanRun(raw: unknown): FastRun | null {
   if (!id || !adId || !adName || !adUrl || !startedAt) return null;
   return {
     id,
-    number: typeof r.number === "number" && r.number > 0 ? Math.floor(r.number) : 1,
+    number:
+      typeof r.number === "number" && r.number > 0 ? Math.floor(r.number) : 1,
     adId,
     adName,
     adUrl,
     adType: r.adType === "motorcycle" ? "motorcycle" : "car",
-    fbUserId: typeof r.fbUserId === "string" && /^\d{1,30}$/.test(r.fbUserId) ? r.fbUserId : null,
+    fbUserId:
+      typeof r.fbUserId === "string" && /^\d{1,30}$/.test(r.fbUserId)
+        ? r.fbUserId
+        : null,
     startedAt,
     endedAt: str(r.endedAt, 40),
-    entries: (Array.isArray(r.entries) ? r.entries : []).map(cleanEntry).filter((e): e is FastEntry => !!e),
+    entries: (Array.isArray(r.entries) ? r.entries : [])
+      .map(cleanEntry)
+      .filter((e): e is FastEntry => !!e),
   };
 }
 
@@ -585,7 +730,15 @@ function cleanJoin(raw: unknown): FastJoin | null {
   const key = str(r.key, 220);
   const name = str(r.name, 300);
   const url = str(r.url, 500);
-  if (!key || !name || !url || !isFacebookUrl(url) || typeof r.status !== "string" || !JOIN_STATUSES.has(r.status)) return null;
+  if (
+    !key ||
+    !name ||
+    !url ||
+    !isFacebookUrl(url) ||
+    typeof r.status !== "string" ||
+    !JOIN_STATUSES.has(r.status)
+  )
+    return null;
   return {
     key,
     name,
@@ -597,15 +750,25 @@ function cleanJoin(raw: unknown): FastJoin | null {
   };
 }
 
-function cleanSchedule(raw: unknown, adIds: ReadonlySet<string>): FastSchedule | null {
+function cleanSchedule(
+  raw: unknown,
+  adIds: ReadonlySet<string>,
+): FastSchedule | null {
   const r = raw as Record<string, unknown> | null;
   if (!r || typeof r !== "object") return null;
   const id = str(r.id, 80);
   const at = typeof r.at === "string" && isValidTime(r.at) ? r.at : null;
-  const weekdays = [...new Set((Array.isArray(r.weekdays) ? r.weekdays : []).filter((d): d is number => Number.isInteger(d) && d >= 0 && d <= 6))];
+  const weekdays = [
+    ...new Set(
+      (Array.isArray(r.weekdays) ? r.weekdays : []).filter(
+        (d): d is number => Number.isInteger(d) && d >= 0 && d <= 6,
+      ),
+    ),
+  ];
   const kind = r.kind === "join" ? "join" : r.kind === "share" ? "share" : null;
   const adId = str(r.adId, 80);
-  if (!id || !/^[0-9a-f-]{36}$/i.test(id) || !at || !weekdays.length || !kind) return null;
+  if (!id || !/^[0-9a-f-]{36}$/i.test(id) || !at || !weekdays.length || !kind)
+    return null;
   if (kind === "share" && (!adId || !adIds.has(adId))) return null;
   const limit = Number(r.limit);
   return {
@@ -616,7 +779,10 @@ function cleanSchedule(raw: unknown, adIds: ReadonlySet<string>): FastSchedule |
     weekdays,
     enabled: r.enabled !== false,
     lastRunAt: str(r.lastRunAt, 40),
-    limit: Number.isFinite(limit) && limit >= 1 ? Math.min(MAX_BATCH, Math.floor(limit)) : DEFAULT_BATCH,
+    limit:
+      Number.isFinite(limit) && limit >= 1
+        ? Math.min(MAX_BATCH, Math.floor(limit))
+        : DEFAULT_BATCH,
   };
 }
 
@@ -630,33 +796,57 @@ export function parseFastState(json: string | null): FastState {
     return EMPTY_FAST_STATE;
   }
   if (!raw || typeof raw !== "object") return EMPTY_FAST_STATE;
-  const legacy = { filters: cleanFilters(raw.filters), batch: cleanBatch(raw.batchSize) };
-  const ads = (Array.isArray(raw.ads) ? raw.ads : []).map((a) => cleanAd(a, legacy)).filter((a): a is FastAd => !!a);
+  const legacy = {
+    filters: cleanFilters(raw.filters),
+    batch: cleanBatch(raw.batchSize),
+  };
+  const ads = (Array.isArray(raw.ads) ? raw.ads : [])
+    .map((a) => cleanAd(a, legacy))
+    .filter((a): a is FastAd => !!a);
   const adIds = new Set(ads.map((a) => a.id));
   const runs: Record<string, FastRun> = {};
-  const rawRuns = raw.runs && typeof raw.runs === "object" ? Object.values(raw.runs as Record<string, unknown>) : [];
-  for (const r of [...rawRuns, raw.current].map(cleanRun)) if (r && adIds.has(r.adId) && !runs[r.adId]) runs[r.adId] = r;
+  const rawRuns =
+    raw.runs && typeof raw.runs === "object"
+      ? Object.values(raw.runs as Record<string, unknown>)
+      : [];
+  for (const r of [...rawRuns, raw.current].map(cleanRun))
+    if (r && adIds.has(r.adId) && !runs[r.adId]) runs[r.adId] = r;
   const selected = str(raw.selectedAdId, 80);
   const joinMax = Number(raw.joinMax);
   return {
     ads,
-    selectedAdId: selected && adIds.has(selected) ? selected : (ads[0]?.id ?? null),
+    selectedAdId:
+      selected && adIds.has(selected) ? selected : (ads[0]?.id ?? null),
     // Os grupos da versão anterior (lidos de «Os teus grupos», sem conta) não passam:
     // a lista é agora a da janela de partilha, de cada conta.
     accounts: Object.fromEntries(
-      Object.entries(raw.accounts && typeof raw.accounts === "object" ? (raw.accounts as Record<string, unknown>) : {})
+      Object.entries(
+        raw.accounts && typeof raw.accounts === "object"
+          ? (raw.accounts as Record<string, unknown>)
+          : {},
+      )
         .map(([id, a]) => [id, cleanAccount(id, a)] as const)
         .filter((e): e is readonly [string, FastAccount] => !!e[1]),
     ),
-    lastFbUserId: typeof raw.lastFbUserId === "string" && /^\d{1,30}$/.test(raw.lastFbUserId) ? raw.lastFbUserId : null,
+    lastFbUserId:
+      typeof raw.lastFbUserId === "string" &&
+      /^\d{1,30}$/.test(raw.lastFbUserId)
+        ? raw.lastFbUserId
+        : null,
     runs,
     history: (Array.isArray(raw.history) ? raw.history : [])
       .map(cleanRun)
       .filter((r): r is FastRun => !!r)
       .slice(0, HISTORY_LIMIT),
-    joins: (Array.isArray(raw.joins) ? raw.joins : []).map(cleanJoin).filter((j): j is FastJoin => !!j).slice(0, JOINS_LIMIT),
+    joins: (Array.isArray(raw.joins) ? raw.joins : [])
+      .map(cleanJoin)
+      .filter((j): j is FastJoin => !!j)
+      .slice(0, JOINS_LIMIT),
     joinKeywords: str(raw.joinKeywords, 500) ?? "",
-    joinMax: Number.isFinite(joinMax) && joinMax >= 1 ? Math.min(50, Math.floor(joinMax)) : EMPTY_FAST_STATE.joinMax,
+    joinMax:
+      Number.isFinite(joinMax) && joinMax >= 1
+        ? Math.min(50, Math.floor(joinMax))
+        : EMPTY_FAST_STATE.joinMax,
     schedules: (Array.isArray(raw.schedules) ? raw.schedules : [])
       .map((x) => cleanSchedule(x, adIds))
       .filter((x): x is FastSchedule => !!x)
@@ -665,45 +855,85 @@ export function parseFastState(json: string | null): FastState {
 }
 
 /** Fecha a execução em curso do anúncio e põe-na no topo do histórico (uma execução vazia só se apaga). */
-export function archiveRun(state: FastState, adId: string, now: Date): FastState {
+export function archiveRun(
+  state: FastState,
+  adId: string,
+  now: Date,
+): FastState {
   const cur = state.runs[adId];
   if (!cur) return state;
   const runs = { ...state.runs };
   delete runs[adId];
   if (!cur.entries.length) return { ...state, runs };
   const closed: FastRun = { ...cur, endedAt: now.toISOString() };
-  return { ...state, runs, history: [closed, ...state.history].slice(0, HISTORY_LIMIT) };
+  return {
+    ...state,
+    runs,
+    history: [closed, ...state.history].slice(0, HISTORY_LIMIT),
+  };
+}
+
+/** Apaga uma execução terminada do histórico (a execução em curso não se apaga por aqui). */
+export function deleteHistoryRun(state: FastState, runId: string): FastState {
+  return { ...state, history: state.history.filter((r) => r.id !== runId) };
 }
 
 /** O número da próxima execução deste anúncio (cada anúncio conta as suas). */
-export function nextRunNumber(state: Pick<FastState, "runs" | "history">, adId: string): number {
-  return allRuns(state)
-    .filter((r) => r.adId === adId)
-    .reduce((n, r) => Math.max(n, r.number), 0) + 1;
+export function nextRunNumber(
+  state: Pick<FastState, "runs" | "history">,
+  adId: string,
+): number {
+  return (
+    allRuns(state)
+      .filter((r) => r.adId === adId)
+      .reduce((n, r) => Math.max(n, r.number), 0) + 1
+  );
 }
 
 /** A conta (ou uma vazia, se ainda não tem grupos guardados). */
-export function accountOf(state: Pick<FastState, "accounts">, id: string | null): FastAccount {
+export function accountOf(
+  state: Pick<FastState, "accounts">,
+  id: string | null,
+): FastAccount {
   return (id && state.accounts[id]) || emptyAccount(id ?? "");
 }
 
 /** Muda a conta `id` (criando-a se ainda não existir). */
-export function updateAccount(state: FastState, id: string, fn: (a: FastAccount) => FastAccount): FastState {
-  return { ...state, accounts: { ...state.accounts, [id]: fn(accountOf(state, id)) } };
+export function updateAccount(
+  state: FastState,
+  id: string,
+  fn: (a: FastAccount) => FastAccount,
+): FastState {
+  return {
+    ...state,
+    accounts: { ...state.accounts, [id]: fn(accountOf(state, id)) },
+  };
 }
 
 /**
  * Para os horários: há grupos que servem ao anúncio, mas a execução em curso já
  * passou por todos? Então a próxima execução recomeça do início da lista.
  */
-export function cycleFinished(account: FastAccount, ad: FastAd, run: Pick<FastRun, "entries"> | null): boolean {
-  const eligible = eligibleGroups(account.groups, ad.type, ad.filters, new Set(account.excluded));
+export function cycleFinished(
+  account: FastAccount,
+  ad: FastAd,
+  run: Pick<FastRun, "entries"> | null,
+): boolean {
+  const eligible = eligibleGroups(
+    account.groups,
+    ad.type,
+    ad.filters,
+    new Set(account.excluded),
+  );
   const done = doneKeys(run);
   return eligible.length > 0 && eligible.every((g) => done.has(g.key));
 }
 
 /** O último resultado de cada grupo para um anúncio (em todas as execuções). */
-export function lastResultByGroup(state: Pick<FastState, "runs" | "history">, adId: string): Map<string, FastEntry> {
+export function lastResultByGroup(
+  state: Pick<FastState, "runs" | "history">,
+  adId: string,
+): Map<string, FastEntry> {
   const out = new Map<string, FastEntry>();
   for (const r of allRuns(state)) {
     if (r.adId !== adId) continue;
@@ -716,4 +946,5 @@ export function lastResultByGroup(state: Pick<FastState, "runs" | "history">, ad
 }
 
 /** Nome normalizado (para comparar o que a janela mostra com o que foi guardado). */
-export const sameName = (a: string, b: string) => normalizeName(a) === normalizeName(b);
+export const sameName = (a: string, b: string) =>
+  normalizeName(a) === normalizeName(b);
