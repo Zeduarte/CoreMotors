@@ -340,7 +340,9 @@
       const byRow = new Map();
       for (const f of best) {
         const prev = byRow.get(f.row);
-        if (!prev || area(f.el) < area(prev.el)) byRow.set(f.row, { ...f, caseExact: f.caseExact || (prev && prev.caseExact) });
+        // O mais pequeno; com o mesmo tamanho, o de dentro (clicar na moldura não aciona o botão).
+        const better = !prev || area(f.el) < area(prev.el) || (area(f.el) === area(prev.el) && prev.el.contains(f.el));
+        if (better) byRow.set(f.row, { ...f, caseExact: f.caseExact || (prev && prev.caseExact) });
       }
       best = [...byRow.values()];
       if (best.length > 1) {
