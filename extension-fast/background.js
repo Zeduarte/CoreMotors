@@ -533,7 +533,7 @@ async function sessionIsLive(want) {
  *    ao formulário com email.
  * `names`: o nome da conta como aparece no Facebook (e outros a tentar).
  */
-async function fillLoginForm(email, password, names) {
+async function fillLoginForm(email, password, names, byEmail) {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const norm = (t) =>
     String(t || "")
@@ -585,10 +585,12 @@ async function fillLoginForm(email, password, names) {
     const user = emailField();
     const pass = passField();
     if (!pass) return { error: "Não encontrei o campo da palavra-passe no Facebook." };
-    if (user && !String(user.value || "").trim()) {
+    if (user && (!String(user.value || "").trim() || (email && String(user.value).trim().toLowerCase() !== email.toLowerCase()))) {
       if (!email) return { error: "O Facebook pediu o email desta conta, mas ela não tem email guardado. Guarde o email no backoffice (⚙ da conta)." };
       await setValue(user, email);
     }
+    // Só com a palavra-passe (conta já escolhida pelo Facebook): pelo email não se arrisca a conta errada.
+    if (byEmail && !user) return null;
     await setValue(pass, password);
     await submit(pass);
     return { ok: true, via: "form" };
@@ -603,28 +605,61 @@ async function fillLoginForm(email, password, names) {
   }
 
   const wanted = (Array.isArray(names) ? names : []).map(norm).filter(Boolean);
-  const OTHER = /^(usar outro perfil|use another profile|usar outra conta|use another account|iniciar sess[aã]o noutra conta|log in to another account|log into another account)$/i;
+  const OTHER = /^(usar outro perfil|use another profile|usar outra conta|use another account|iniciar sess[aã]o noutra conta|log in to another account|log into another account|n[aã]o [eé]s tu\??|not you\??|mudar de conta|switch accounts?)$/i;
+
+  // Pelo email: «Usar outro perfil» até aparecer o formulário com email.
+  async function viaOther() {
+    const other = byText(OTHER);
+    if (!other) return null;
+    other.click();
+    for (let j = 0; j < 20 && !(passField() && emailField()); j++) await wait(500);
+    if (passField()) return (await classic()) || { error: "O Facebook só pediu a palavra-passe e não o email." };
+    return { error: "Abri «Usar outro perfil», mas o formulário de login não apareceu." };
+  }
 
   for (let i = 0; i < 20; i++) {
     // 1. A janela só com a palavra-passe (conta já escolhida) ou o formulário clássico.
-    if (passField()) return classic();
+    if (passField()) {
+      const r = await classic();
+      if (r) return r;
+      const o = await viaOther();
+      if (o) return o;
+      await wait(500);
+      continue;
+    }
+    if (byEmail && email) {
+      const o = await viaOther();
+      if (o) return o;
+      await wait(500);
+      continue;
+    }
 
     // 2. A lista de contas guardadas: procura a conta pelo nome.
     if (wanted.length) {
-      const hit = clickables()
+      const hits = clickables()
         .map((el) => {
           const lines = textOf(el).split("\n").map(norm).filter(Boolean);
           return { el, lines, area: el.getBoundingClientRect().width * el.getBoundingClientRect().height };
         })
         .filter((x) => x.lines.length && x.lines.length <= 3 && wanted.includes(x.lines[0]))
-        .sort((x, y) => x.area - y.area)
-        // a linha inteira (nome + seta) é a área maior que só tem o nome; serve qualquer uma
-        .pop();
+        .sort((x, y) => x.area - y.area);
+      // Cada conta da lista conta uma vez (o nome e a linha à volta dele são a mesma).
+      const rows = hits.filter((x) => !hits.some((y) => y !== x && y.el.contains(x.el)));
+      if (rows.length > 1) {
+        // Duas contas com o mesmo nome: não se escolhe ao calhas.
+        if (!email)
+          return { error: `Há ${rows.length} contas chamadas «${rows[0].lines[0]}» na lista do Facebook. Guarde o email desta conta (⚙) para o Fast entrar pelo email.` };
+        const o = await viaOther();
+        if (o) return o;
+        return { error: `Há ${rows.length} contas com este nome na lista do Facebook e não encontrei «Usar outro perfil».` };
+      }
+      // a linha inteira (nome + seta) é a área maior que só tem o nome; serve qualquer uma
+      const hit = hits.pop();
       if (hit) {
         hit.el.click();
         for (let j = 0; j < 20; j++) {
           await wait(500);
-          if (passField()) return classic();
+          if (passField()) return (await classic()) || { error: "O Facebook não pediu a palavra-passe." };
           if (!document.body.contains(hit.el) && !document.querySelector('[role="dialog"]')) break;
         }
         // Entrou sem pedir palavra-passe (o Facebook lembrou-se dela) ou mudou de página.
@@ -633,12 +668,9 @@ async function fillLoginForm(email, password, names) {
     }
 
     // 3. A conta não está na lista: «Usar outro perfil» → formulário com email.
-    const other = byText(OTHER);
-    if (other && i >= 2) {
-      other.click();
-      for (let j = 0; j < 20 && !passField(); j++) await wait(500);
-      if (passField()) return classic();
-      return { error: "Abri «Usar outro perfil», mas o formulário de login não apareceu." };
+    if (i >= 2) {
+      const o = await viaOther();
+      if (o) return o;
     }
     await wait(500);
   }
@@ -652,11 +684,15 @@ function loginErrorText() {
   return m ? m[0].trim().slice(0, 200) : null;
 }
 
-async function passwordLogin(login, names) {
+async function passwordLogin(login, names, byEmail = false) {
   await clearSession();
   const tabId = await openWork(LOGIN_URL);
   await sleep(1500);
-  const [filled] = await chrome.scripting.executeScript({ target: { tabId }, func: fillLoginForm, args: [login.email || "", login.password, names] });
+  const [filled] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: fillLoginForm,
+    args: [login.email || "", login.password, byEmail ? [] : names, byEmail],
+  });
   const f = (filled && filled.result) || {};
   if (f.error) throw new Error(f.error);
   const until = Date.now() + LOGIN_WAIT_MS;
@@ -733,9 +769,17 @@ async function switchAccount({ profileId, fbUserId: want, known, names }) {
     await chrome.storage.local.set({ sessions });
     throw new Error("A sessão guardada desta conta terminou. Guarde o email e a palavra-passe dela para o Fast voltar a entrar.");
   }
-  const id = await passwordLogin(login, cleanNames);
+  let id = await passwordLogin(login, cleanNames);
+  if (want && id !== want && login.email) {
+    // Na lista do Facebook clicou noutra conta (ex.: duas com o mesmo nome): sai e entra pelo email.
+    id = await passwordLogin(login, cleanNames, true);
+  }
   if (want && id !== want)
-    throw new Error(`Entrou na conta do Facebook ${id}, mas esta conta do Fast é a ${want}. Confirme o email guardado.`);
+    throw new Error(
+      login.email
+        ? `O email guardado entra na conta do Facebook ${id}, mas esta conta do Fast está ligada à ${want}. Se a ${id} é a certa, abra o ⚙ da conta e carregue em «Usar a conta aberta neste Chrome»; senão corrija o email.`
+        : `Entrou na conta do Facebook ${id}, mas esta conta do Fast é a ${want} (há contas com o mesmo nome na lista do Facebook?). Guarde o email desta conta no ⚙ para o Fast entrar pelo email.`,
+    );
   await snapshotSession(id, [id]);
   return { fbUserId: id, how: "login" };
 }
