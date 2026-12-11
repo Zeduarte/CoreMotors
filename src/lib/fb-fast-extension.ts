@@ -61,7 +61,12 @@ type Command =
     }
   | {
       type: "switchAccount";
-      payload: { profileId: string; fbUserId: string | null; known: string[] };
+      payload: {
+        profileId: string;
+        fbUserId: string | null;
+        known: string[];
+        names: string[];
+      };
     };
 
 export class FastExtensionError extends Error {
@@ -167,15 +172,17 @@ export function fastForgetLogin(
 /**
  * Põe o Chrome na conta do perfil (repõe a sessão guardada ou entra com o
  * login guardado). `known`: as contas do Facebook dos perfis, cuja sessão a
- * extensão pode guardar ao sair delas.
+ * extensão pode guardar ao sair delas. `names`: o nome da conta no Facebook,
+ * para a escolher na lista de contas da página de login.
  */
 export function fastSwitchAccount(
   profileId: string,
   fbUserId: string | null,
   known: string[],
+  names: string[] = [],
 ): Promise<{ fbUserId: string; how: "already" | "session" | "login" }> {
   return send(
-    { type: "switchAccount", payload: { profileId, fbUserId, known } },
+    { type: "switchAccount", payload: { profileId, fbUserId, known, names } },
     7 * 60_000,
   );
 }

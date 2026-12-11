@@ -405,10 +405,10 @@ async function savedSessions() {
 
 async function saveLogin({ profileId, email, password }) {
   if (typeof profileId !== "string" || !PROFILE_ID.test(profileId)) throw new Error("Conta inválida.");
-  if (typeof email !== "string" || !email.trim() || email.length > 200) throw new Error("Escreva o email (ou telefone) da conta.");
+  if (email != null && (typeof email !== "string" || email.length > 200)) throw new Error("Email inválido.");
   if (typeof password !== "string" || !password || password.length > 200) throw new Error("Escreva a palavra-passe da conta.");
   const logins = await savedLogins();
-  logins[profileId] = { email: email.trim(), password, savedAt: new Date().toISOString() };
+  logins[profileId] = { email: (email || "").trim(), password, savedAt: new Date().toISOString() };
   await chrome.storage.local.set({ logins });
   return { saved: true };
 }
@@ -493,42 +493,125 @@ async function sessionIsLive(want) {
   return (await fbUserId()) === want && !BLOCKED_URL.test(tab.url || "");
 }
 
-/** Corre no formulário de login do Facebook: fecha o aviso dos cookies, preenche e entra. */
-async function fillLoginForm(email, password) {
+/**
+ * Corre na página de login do Facebook. Há dois ecrãs:
+ *  - o formulário clássico (email + palavra-passe);
+ *  - a lista «Iniciar sessão no Facebook» com as contas que este Chrome já
+ *    usou: clica na conta pelo nome e, na janela que abre, põe só a
+ *    palavra-passe. Se a conta não estiver na lista, «Usar outro perfil» leva
+ *    ao formulário com email.
+ * `names`: o nome da conta como aparece no Facebook (e outros a tentar).
+ */
+async function fillLoginForm(email, password, names) {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const consent = /^(decline optional cookies|recusar cookies opcionais|only allow essential cookies|permitir apenas cookies essenciais|allow all cookies|permitir todos os cookies|aceitar todos os cookies)$/i;
-  for (const b of document.querySelectorAll('button, [role="button"]')) {
-    if (consent.test((b.innerText || b.textContent || "").trim())) {
-      b.click();
-      await wait(1200);
-      break;
-    }
-  }
-  let user = null;
-  let pass = null;
-  for (let i = 0; i < 20 && !(user && pass); i++) {
-    user = document.querySelector('input[name="email"]');
-    pass = document.querySelector('input[name="pass"]');
-    if (!(user && pass)) await wait(500);
-  }
-  if (!user || !pass) return { error: "Não encontrei o formulário de login do Facebook." };
-  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-  for (const [el, v] of [[user, email], [pass, password]]) {
+  const norm = (t) =>
+    String(t || "")
+      .normalize("NFD")
+      .replace(/[̀-ͯ]/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  const visible = (el) => {
+    if (!el || !el.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const st = getComputedStyle(el);
+    return st.visibility !== "hidden" && st.display !== "none";
+  };
+  const textOf = (el) => (el.innerText || el.textContent || "").trim();
+  const clickables = () =>
+    [...document.querySelectorAll('button, a, [role="button"], [role="link"], [role="menuitem"], [tabindex="0"]')].filter(visible);
+  const byText = (re) => clickables().find((b) => re.test(textOf(b)));
+  const setValue = async (el, v) => {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
     el.focus();
     set.call(el, v);
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
     await wait(300);
+  };
+  const passField = () =>
+    [...document.querySelectorAll('input[type="password"], input[name="pass"]')].find(visible) || null;
+  const emailField = () =>
+    [...document.querySelectorAll('input[name="email"], input[type="email"], input[autocomplete="username"], input[type="text"]')]
+      .filter(visible)
+      .find((el) => el.type !== "password" && el.type !== "search") || null;
+  const SUBMIT = /^(iniciar sess[aã]o|entrar|log in|login|continuar|continue|seguinte|next)$/i;
+
+  async function submit(pass) {
+    const scope = pass.closest('form, [role="dialog"]') || document;
+    const inScope = [...scope.querySelectorAll('button, [role="button"], input[type="submit"]')].filter(visible);
+    const btn =
+      inScope.find((b) => b.matches('button[name="login"], [type="submit"]')) ||
+      inScope.find((b) => SUBMIT.test(textOf(b) || b.value || b.getAttribute("aria-label") || "")) ||
+      document.querySelector('button[name="login"]');
+    if (btn) btn.click();
+    else if (pass.form) pass.form.requestSubmit();
+    else pass.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
   }
-  const form = pass.form;
-  const btn =
-    document.querySelector('button[name="login"]') ||
-    (form && form.querySelector('button[type="submit"], input[type="submit"]')) ||
-    document.querySelector('[data-testid="royal_login_button"]');
-  if (btn) btn.click();
-  else if (form) form.requestSubmit();
-  else return { error: "Não encontrei o botão «Iniciar sessão»." };
-  return { ok: true };
+
+  async function classic() {
+    const user = emailField();
+    const pass = passField();
+    if (!pass) return { error: "Não encontrei o campo da palavra-passe no Facebook." };
+    if (user && !String(user.value || "").trim()) {
+      if (!email) return { error: "O Facebook pediu o email desta conta, mas ela não tem email guardado. Guarde o email no backoffice (⚙ da conta)." };
+      await setValue(user, email);
+    }
+    await setValue(pass, password);
+    await submit(pass);
+    return { ok: true, via: "form" };
+  }
+
+  // Aviso dos cookies.
+  const consent = /^(decline optional cookies|recusar cookies opcionais|only allow essential cookies|permitir apenas cookies essenciais|allow all cookies|permitir todos os cookies|aceitar todos os cookies)$/i;
+  const c = byText(consent);
+  if (c) {
+    c.click();
+    await wait(1200);
+  }
+
+  const wanted = (Array.isArray(names) ? names : []).map(norm).filter(Boolean);
+  const OTHER = /^(usar outro perfil|use another profile|usar outra conta|use another account|iniciar sess[aã]o noutra conta|log in to another account|log into another account)$/i;
+
+  for (let i = 0; i < 20; i++) {
+    // 1. A janela só com a palavra-passe (conta já escolhida) ou o formulário clássico.
+    if (passField()) return classic();
+
+    // 2. A lista de contas guardadas: procura a conta pelo nome.
+    if (wanted.length) {
+      const hit = clickables()
+        .map((el) => {
+          const lines = textOf(el).split("\n").map(norm).filter(Boolean);
+          return { el, lines, area: el.getBoundingClientRect().width * el.getBoundingClientRect().height };
+        })
+        .filter((x) => x.lines.length && x.lines.length <= 3 && wanted.includes(x.lines[0]))
+        .sort((x, y) => x.area - y.area)
+        // a linha inteira (nome + seta) é a área maior que só tem o nome; serve qualquer uma
+        .pop();
+      if (hit) {
+        hit.el.click();
+        for (let j = 0; j < 20; j++) {
+          await wait(500);
+          if (passField()) return classic();
+          if (!document.body.contains(hit.el) && !document.querySelector('[role="dialog"]')) break;
+        }
+        // Entrou sem pedir palavra-passe (o Facebook lembrou-se dela) ou mudou de página.
+        return { ok: true, via: "chooser" };
+      }
+    }
+
+    // 3. A conta não está na lista: «Usar outro perfil» → formulário com email.
+    const other = byText(OTHER);
+    if (other && i >= 2) {
+      other.click();
+      for (let j = 0; j < 20 && !passField(); j++) await wait(500);
+      if (passField()) return classic();
+      return { error: "Abri «Usar outro perfil», mas o formulário de login não apareceu." };
+    }
+    await wait(500);
+  }
+  return { error: "Não encontrei a conta na página de login do Facebook (nem o formulário)." };
 }
 
 /** Texto de erro do Facebook no login (palavra-passe errada, conta não encontrada). */
@@ -538,11 +621,11 @@ function loginErrorText() {
   return m ? m[0].trim().slice(0, 200) : null;
 }
 
-async function passwordLogin(login) {
+async function passwordLogin(login, names) {
   await clearSession();
   const tabId = await openWork(LOGIN_URL);
   await sleep(1500);
-  const [filled] = await chrome.scripting.executeScript({ target: { tabId }, func: fillLoginForm, args: [login.email, login.password] });
+  const [filled] = await chrome.scripting.executeScript({ target: { tabId }, func: fillLoginForm, args: [login.email || "", login.password, names] });
   const f = (filled && filled.result) || {};
   if (f.error) throw new Error(f.error);
   const until = Date.now() + LOGIN_WAIT_MS;
@@ -587,9 +670,10 @@ async function passwordLogin(login) {
  *  3. senão, sai da conta atual e entra com o email e a palavra-passe guardados.
  * Antes de sair guarda a sessão da conta atual (se for uma das do backoffice).
  */
-async function switchAccount({ profileId, fbUserId: want, known }) {
+async function switchAccount({ profileId, fbUserId: want, known, names }) {
   if (typeof profileId !== "string" || !PROFILE_ID.test(profileId)) throw new Error("Conta inválida.");
   if (want != null && (typeof want !== "string" || !FB_ID.test(want))) throw new Error("Conta do Facebook inválida.");
+  const cleanNames = (Array.isArray(names) ? names : []).filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim().slice(0, 100)).slice(0, 5);
   const knownIds = (Array.isArray(known) ? known : []).filter((x) => typeof x === "string" && FB_ID.test(x)).slice(0, 50);
   if (want) knownIds.push(want);
 
@@ -617,7 +701,7 @@ async function switchAccount({ profileId, fbUserId: want, known }) {
     await chrome.storage.local.set({ sessions });
     throw new Error("A sessão guardada desta conta terminou. Guarde o email e a palavra-passe dela para o Fast voltar a entrar.");
   }
-  const id = await passwordLogin(login);
+  const id = await passwordLogin(login, cleanNames);
   if (want && id !== want)
     throw new Error(`Entrou na conta do Facebook ${id}, mas esta conta do Fast é a ${want}. Confirme o email guardado.`);
   await snapshotSession(id, [id]);

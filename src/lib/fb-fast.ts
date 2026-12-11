@@ -550,6 +550,8 @@ export interface FastProfile {
   id: string;
   label: string;
   email: string;
+  /** O nome da conta como aparece no Facebook (na lista «Iniciar sessão no Facebook»). */
+  fbName: string;
   /** O id da conta do Facebook, conhecido depois da primeira vez que entra. */
   fbUserId: string | null;
   createdAt: string;
@@ -793,6 +795,7 @@ function cleanProfile(raw: unknown): FastProfile | null {
     id,
     label: str(r.label, 60) ?? "Conta",
     email: str(r.email, 200) ?? "",
+    fbName: str(r.fbName, 100) ?? "",
     fbUserId: fbId(r.fbUserId),
     createdAt: str(r.createdAt, 40) ?? new Date(0).toISOString(),
   };
@@ -891,6 +894,7 @@ export function parseFastState(json: string | null): FastState {
       id: DEFAULT_PROFILE_ID,
       label: "Conta principal",
       email: "",
+      fbName: "",
       fbUserId: lastFbUserId ?? (only.length === 1 ? only[0]! : null),
       createdAt: new Date(0).toISOString(),
     });

@@ -342,7 +342,9 @@ export function FastSharesPanel({
       const known = stateRef.current.profiles
         .map((x) => x.fbUserId)
         .filter((x): x is string => !!x);
-      const r = await fastSwitchAccount(p.id, p.fbUserId, known);
+      // Na lista de contas do Facebook, a conta escolhe-se pelo nome dela.
+      const names = [p.fbName, p.label].filter((x) => x.trim());
+      const r = await fastSwitchAccount(p.id, p.fbUserId, known, names);
       const other = profileWithFb(stateRef.current, r.fbUserId, p.id);
       if (other) {
         toast.error(
@@ -1019,6 +1021,7 @@ function AccountDialog({
 }) {
   const [label, setLabel] = useState(profile?.label ?? "");
   const [email, setEmail] = useState(profile?.email ?? "");
+  const [fbName, setFbName] = useState(profile?.fbName ?? "");
   const [password, setPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const extReady = ext.state === "ready";
@@ -1031,8 +1034,10 @@ function AccountDialog({
     const name = label.trim().slice(0, 60);
     if (!name)
       return void toast.error("Dê um nome à conta (ex.: Stand, Pessoal).");
-    if (password && !email.trim())
-      return void toast.error("Escreva o email (ou telefone) da conta.");
+    if (password && !email.trim() && !fbName.trim())
+      return void toast.error(
+        "Escreva o nome da conta no Facebook ou o email, para o Fast a encontrar no login.",
+      );
     if (password && !extReady)
       return void toast.error(
         "A extensão Fast tem de estar ligada para guardar o login.",
@@ -1052,13 +1057,21 @@ function AccountDialog({
         return {
           ...s,
           profiles: s.profiles.map((p) =>
-            p.id === id ? { ...p, label: name, email: email.trim() } : p,
+            p.id === id
+              ? {
+                  ...p,
+                  label: name,
+                  email: email.trim().slice(0, 200),
+                  fbName: fbName.trim().slice(0, 100),
+                }
+              : p,
           ),
         };
       const created: FastProfile = {
         id,
         label: name,
         email: email.trim().slice(0, 200),
+        fbName: fbName.trim().slice(0, 100),
         fbUserId: null,
         createdAt: new Date().toISOString(),
       };
@@ -1132,6 +1145,22 @@ function AccountDialog({
             required
             autoFocus
           />
+        </label>
+        <label className="block text-sm">
+          <span className="field-label">Nome no Facebook</span>
+          <input
+            className="field mt-1"
+            value={fbName}
+            onChange={(e) => setFbName(e.target.value)}
+            placeholder="Duarte Sll"
+            maxLength={100}
+            autoComplete="off"
+          />
+          <span className="mt-1 block text-xs text-paper/45">
+            Como aparece na lista «Iniciar sessão no Facebook». O Fast clica
+            nesse nome e põe só a palavra-passe; se não o encontrar, usa «Usar
+            outro perfil» com o email.
+          </span>
         </label>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block text-sm">
@@ -1666,8 +1695,8 @@ function AdTab({
           </button>
           {!ready && (
             <span className="text-xs text-amber-300">
-              Ligue a extensão Fast e guarde o login desta conta (⚙ ao lado
-              do nome) para o Fast entrar nela e partilhar.
+              Ligue a extensão Fast e guarde o login desta conta (⚙ ao lado do
+              nome) para o Fast entrar nela e partilhar.
             </span>
           )}
         </div>
