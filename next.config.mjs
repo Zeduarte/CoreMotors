@@ -147,6 +147,10 @@ const nextConfig = {
     // da página quando a nova já está pronta: durante o pedido ao servidor a
     // página antiga continua viva (barra de progresso, estados de clique).
     viewTransition: true,
+    // Voltar a um separador visitado há menos de 30 s é instantâneo (usa a
+    // cópia do router em vez de pedir tudo outra vez ao servidor). Guardar,
+    // apagar, etc. (revalidatePath / router.refresh) limpam esta cópia.
+    staleTimes: { dynamic: 30 },
   },
   // As imagens e vídeos de public/ são servidos pela CDN; nunca devem ir dentro
   // da função do servidor (o Netlify recusa funções com mais de 250 MB).

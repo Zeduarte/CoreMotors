@@ -2,6 +2,7 @@ import { filterByVehicleType, getAllowedVehicleTypes, getSiteVehicleTypes } from
 import { redirect } from "next/navigation";
 import { PROFILE_PROBLEM_LOGIN } from "@/lib/login-problem";
 import { createClient } from "@/lib/supabase/server";
+import { checkBackofficeSchema } from "@/lib/schema-check";
 import { getCurrentProfile } from "@/lib/admin-queries";
 import { effectiveSections } from "@/lib/permissions";
 import { Sidebar } from "@/components/admin/Sidebar";
@@ -27,7 +28,7 @@ export default async function DashboardLayout({
   const [allowedTypes, siteTypes, { error: schemaError }, settings] = await Promise.all([
     getAllowedVehicleTypes(),
     getSiteVehicleTypes(),
-    supabase.rpc("has_section", { section: "dashboard" }),
+    checkBackofficeSchema(),
     supabase.from("site_settings").select("company_name").eq("id", 1).maybeSingle(),
   ]);
   if (schemaError) return <main className="mx-auto max-w-xl space-y-4 px-6 py-16 text-paper">

@@ -1,6 +1,6 @@
 import { getAdminTipo, getAllowedVehicleTypes, getSiteVehicleTypes } from "@/lib/vehicle-context";
 import { TypeFilter, TypeTag, typeChoice, withTipo, type TypeChoice } from "@/components/admin/TypeFilter";
-import { createClient } from "@/lib/supabase/server";
+import { checkBackofficeSchema } from "@/lib/schema-check";
 import { OperationalDashboard } from "@/components/admin/OperationalDashboard";
 import Link from "next/link";
 import Image from "next/image";
@@ -82,13 +82,12 @@ export default async function DashboardPage({
   const profile = await getCurrentProfile();
   if (profile?.role === "mecanico") redirect("/admin/oficina");
 
-  const db = await createClient();
-  const {error: schemaError} = await db.rpc("has_section",{section:"dashboard"});
+  const {error: schemaError} = await checkBackofficeSchema();
   if (schemaError) return null; // The layout displays the activation/service notice.
 
   const [stats, cars] = await Promise.all([
     getDashboardStats(tipo),
-    getAdminCars(tipo),
+    getAdminCars(tipo, 6),
   ]);
 
   const filter = (

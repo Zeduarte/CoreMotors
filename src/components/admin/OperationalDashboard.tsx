@@ -1,9 +1,13 @@
 import { getAdminVehicleTypes, vehicleTypeOr } from "@/lib/vehicle-context";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
+import { getCurrentProfile } from "@/lib/admin-queries";
+import { canAccess } from "@/lib/permissions";
 export async function OperationalDashboard({tipo}:{tipo?:string}={}) {
- const db=await createClient();const {data:allowed}=await db.rpc("has_section",{section:"leads"});
- if(!allowed)return null;
+ // O perfil já foi lido neste pedido (cache): sem mais uma ida à base de dados.
+ // A RLS das leads continua a ser a barreira real.
+ const [db,profile]=await Promise.all([createClient(),getCurrentProfile()]);
+ if(!profile||!canAccess(profile.role,profile.allowed_sections,"leads"))return null;
  // Carros, motas e contactos sem tipo: tudo o que o utilizador pode ver.
  // Com o filtro do Dashboard (?tipo=), só esse tipo.
  const types=await getAdminVehicleTypes(tipo);const all=tipo!=="carros"&&tipo!=="motas";

@@ -47,14 +47,24 @@ export async function getCurrentProfile(): Promise<ProfileRow | null> {
  * Todas as viaturas (carros e motas) com a sua media — para a listagem do
  * backoffice. `tipo` (`carros`/`motas`) restringe a um só tipo.
  */
-export async function getAdminCars(tipo?: string | null): Promise<CarWithMedia[]> {
+export async function getAdminCars(tipo?: string | null, limit?: number): Promise<CarWithMedia[]> {
   const supabase = await createClient();
   const types = await getAdminVehicleTypes(tipo);
-  const cars = await allRows((a,b) => supabase.from("cars").select("*, car_media(*)").in("vehicle_type", types).order("updated_at", {ascending:false}).order("id").range(a,b)) as unknown as CarWithMedia[];
+  const query = (a: number, b: number) => supabase.from("cars").select("*, car_media(*)").in("vehicle_type", types).order("updated_at", {ascending:false}).order("id").range(a,b);
+  // Com `limit` (ex.: as últimas do Dashboard) basta uma página pequena, em vez
+  // de descarregar o stock inteiro com todas as fotos. A folga cobre as da oficina.
+  const cars = (limit ? await firstPage(query(0, limit + 24)) : await allRows(query)) as unknown as CarWithMedia[];
   // As que estão na oficina só aparecem lá; entram aqui ao serem preparadas.
   // Filtra-se aqui e não na query: pedir `status <> 'workshop'` à BD rebenta
   // se a migração 0027 (que cria esse estado) ainda não tiver sido aplicada.
-  return cars.filter((c) => c.status !== "workshop");
+  const visible = cars.filter((c) => c.status !== "workshop");
+  return limit ? visible.slice(0, limit) : visible;
+}
+
+async function firstPage<T>(q: PromiseLike<{ data: T[] | null; error: { message: string } | null }>): Promise<T[]> {
+  const { data, error } = await q;
+  if (error) throw new Error(error.message);
+  return data ?? [];
 }
 
 /** Um carro por id, com media ordenada. */
