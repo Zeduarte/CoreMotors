@@ -11,6 +11,7 @@ import { getAdminCarById, getCarListings } from "@/lib/admin-queries";
 import { CarForm } from "@/components/admin/CarForm";
 import { getOlxFieldsForForm } from "@/lib/olx/field-queries";
 import { getBadges } from "@/lib/queries";
+import { getIuc2027Month } from "@/lib/deadline-queries";
 import { MediaManager, type MediaItem } from "@/components/admin/MediaManager";
 import { ChannelListings } from "@/components/admin/ChannelListings";
 import { StatusBadge } from "@/components/admin/StatusBadge";
@@ -104,6 +105,8 @@ export default async function EditCarPage({ params }: { params: Params }) {
     service_book: car.service_book,
     warranty_months: car.warranty_months ?? undefined,
     last_inspection: car.last_inspection ?? "",
+    next_inspection: car.next_inspection ?? "",
+    iuc_due: car.iuc_due ?? "",
     channels: car.channels ?? [],
     olx_attributes: car.olx_attributes ?? {},
     badges: car.badges ?? [],
@@ -174,6 +177,7 @@ export default async function EditCarPage({ params }: { params: Params }) {
           defaults={defaults}
           olxFields={olxFields}
           badgeOptions={badgeOptions}
+          iuc2027Month={await getIuc2027Month()}
         />
         <ChannelListings
           carId={car.id}

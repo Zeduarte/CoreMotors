@@ -184,6 +184,9 @@ await test('the profile groups the new notices, shows leave notices only to who 
   assert.ok(!vendedor.includes('Pedidos de férias à espera da minha decisão'));
   assert.ok(checked(vendedor,'lead_assigned'));assert.ok(checked(vendedor,'leave_upcoming'));
   assert.ok(!checked(vendedor,'vehicle_price_changed'),'o preço vem desligado por defeito');
+  // IUC e inspeções (0061): dois vistos, também desligados até a pessoa os escolher.
+  assert.ok(vendedor.includes('Resumo mensal de IUC e inspeções'));assert.ok(vendedor.includes('Lembretes semanais de inspeção'));
+  assert.ok(!checked(vendedor,'deadlines_monthly'));assert.ok(!checked(vendedor,'inspection_weekly'));
   // Ligado por escolha da pessoa, aparece ligado.
   fixtures.notification_preferences=[{event:'vehicle_price_changed',enabled:true},{event:'leave_upcoming',enabled:false}];
   const escolhas=await renderComponent('src/components/admin/NotificationPreferences.tsx','NotificationPreferences',{me:{...base,role:'vendedor'}});

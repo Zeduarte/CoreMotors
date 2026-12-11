@@ -1,3 +1,4 @@
+import { saveIuc2027Month } from "@/lib/actions/deadlines";
 import { createClient } from "@/lib/supabase/server";
 import { ActionForm } from "./ActionForm";
 import { retryNotifications,expireReservationsNow,requeueNotification } from "@/lib/actions/operations";
@@ -46,7 +47,7 @@ export async function NotificationStatus() {
  const {data:jobs,error}=webhook;
 
  const [{data:settings,error:settingsError},{data:avisos},{data:pessoas}]=await Promise.all([
-  db.from("notification_settings").select("whatsapp_enabled").eq("id",1).maybeSingle(),
+  db.from("notification_settings").select("*").eq("id",1).maybeSingle(),
   db.from("notification_jobs").select("id,event,recipient_id,attempts,last_error,created_at,delivered_at,cancelled_at,claimed_at").eq("channel","whatsapp").order("created_at",{ascending:false}).limit(25),
   db.from("profiles").select("id,full_name"),
  ]);
@@ -67,6 +68,17 @@ export async function NotificationStatus() {
    </label>
    <p className="text-xs text-paper/50">Ligue só depois de a Meta aprovar os cinco modelos abaixo — antes disso, cada aviso seria recusado. Desligado, nada fica na fila.</p>
   </ActionForm>
+
+  {settings?.iuc_2027_month!==undefined&&<ActionForm action={saveIuc2027Month} className="space-y-3 rounded-xl border border-white/10 bg-white/[0.03] p-4">
+   <label className="block text-sm text-paper">
+    <span className="mb-1 block">IUC em 2027: quando paga a empresa</span>
+    <select name="iuc_2027_month" defaultValue={String(settings.iuc_2027_month)} className="field">
+     <option value="10">Outubro (total até 500 €)</option>
+     <option value="7">Julho (total acima de 500 €; a 2.ª prestação é em outubro)</option>
+    </select>
+   </label>
+   <p className="text-xs text-paper/50">É a data que a ficha preenche sozinha. Ao mudar, as viaturas que já tinham a outra data de 2027 mudam também. De 2028 em diante é sempre abril.</p>
+  </ActionForm>}
 
   <div className="space-y-3">
    <h3 className="text-sm font-semibold uppercase tracking-wider text-paper/50">Modelos a aprovar na Meta</h3>

@@ -6,6 +6,7 @@ import Link from "next/link";
 import { CarForm } from "@/components/admin/CarForm";
 import { getOlxFieldsForForm } from "@/lib/olx/field-queries";
 import { getBadges } from "@/lib/queries";
+import { getIuc2027Month } from "@/lib/deadline-queries";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +29,7 @@ export default async function NewCarPage({
   const vehicleType = selected && allowedTypes.includes(selected)
     ? selected
     : allowedTypes.length === 1 ? allowedTypes[0]! : null;
-  const [showroom, olxFields, badgeOptions] = await Promise.all([getShowroomContent(), getOlxFieldsForForm(), getBadges()]);
+  const [showroom, olxFields, badgeOptions, iuc2027Month] = await Promise.all([getShowroomContent(), getOlxFieldsForForm(), getBadges(), getIuc2027Month()]);
   return (
     <>
       <div className="mb-6">
@@ -50,7 +51,7 @@ export default async function NewCarPage({
       {!allowedTypes.length ? (
         <SiteTypeNotice allowedTypes={mine} siteTypes={siteTypes} isAdmin={me.role === "admin"} />
       ) : (
-      <CarForm allowedTypes={allowedTypes} isAdmin={me.role === "admin"} locations={showroom.locations} olxFields={olxFields} badgeOptions={badgeOptions} defaults={vehicleType ? {vehicle_type:vehicleType,body:vehicleType === "motorcycle" ? "Naked" : "Berlina",doors:vehicleType === "motorcycle" ? 0 : 5,seats:vehicleType === "motorcycle" ? 2 : 5} : undefined} />
+      <CarForm iuc2027Month={iuc2027Month} allowedTypes={allowedTypes} isAdmin={me.role === "admin"} locations={showroom.locations} olxFields={olxFields} badgeOptions={badgeOptions} defaults={vehicleType ? {vehicle_type:vehicleType,body:vehicleType === "motorcycle" ? "Naked" : "Berlina",doors:vehicleType === "motorcycle" ? 0 : 5,seats:vehicleType === "motorcycle" ? 2 : 5} : undefined} />
       )}
     </>
   );

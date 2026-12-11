@@ -19,6 +19,8 @@ import {
   setCarStatus,
   toggleFeatured,
 } from "@/lib/actions/cars";
+import { markIucPaid } from "@/lib/actions/deadlines";
+import { canMarkIucPaid, deadlineState, formatDay, todayLisbon } from "@/lib/vehicle-deadlines";
 import { CAR_STATUS_LABEL } from "./StatusBadge";
 import { brandOptions, sameBrand } from "@/lib/brand-name";
 import { manualStatusOptions, UNSELL_CONFIRM } from "@/lib/car-status";
@@ -47,9 +49,30 @@ export interface CarListItem {
   cover: { src: string; alt: string };
   mediaCount: number;
   updatedAt: string;
+  /** Prazos (0061), AAAA-MM-DD. */
+  nextInspection?: string | null;
+  iucDue?: string | null;
 }
 
 type SortKey = "recent" | "price-desc" | "price-asc" | "year-desc";
+
+type DeadlineFilter = "" | "iuc" | "inspection" | "missing";
+
+/** A vencer ou em atraso. Uma vendida já não é problema nosso. */
+function isDue(car: CarListItem, day: string | null | undefined, today: string): boolean {
+  const state = car.status === "sold" ? null : deadlineState(day, today);
+  return state === "late" || state === "soon";
+}
+
+/** «IUC 31/10/2027» a vermelho (em atraso) ou amarelo (a vencer). */
+function DueTag({ label, day, today }: { label: string; day: string; today: string }) {
+  const late = deadlineState(day, today) === "late";
+  return (
+    <span className={late ? "font-semibold text-red-300" : "font-semibold text-amber-300"}>
+      {" "}· {label} {late ? "em atraso desde" : "até"} {formatDay(day)}
+    </span>
+  );
+}
 
 /** Preço para ordenar; sem preço (ou sob consulta) vai para o fim nos dois sentidos. */
 function priceKey(c: CarListItem, dir: 1 | -1): number {
@@ -92,6 +115,8 @@ export function CarsTable({
   const [fuel, setFuel] = useState<FuelType | "">("");
   const [make, setMake] = useState("");
   const [sort, setSort] = useState<SortKey>("recent");
+  const [deadline, setDeadline] = useState<DeadlineFilter>("");
+  const today = todayLisbon();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pending, startTransition] = useTransition();
   const [selling, setSelling] = useState<SellTarget | null>(null);
@@ -107,6 +132,9 @@ export function CarsTable({
       if (status && i.status !== status) return false;
       if (fuel && i.fuel !== fuel) return false;
       if (make && !sameBrand(i.make, make)) return false;
+      if (deadline === "iuc" && !isDue(i, i.iucDue, today)) return false;
+      if (deadline === "inspection" && !isDue(i, i.nextInspection, today)) return false;
+      if (deadline === "missing" && (i.status === "sold" || (i.iucDue && (i.nextInspection || i.vehicleType === "motorcycle")))) return false;
       if (
         term &&
         !`${i.make} ${i.model} ${i.variant ?? ""} ${i.year} ${i.plate ?? ""}`
@@ -124,7 +152,7 @@ export function CarsTable({
       "year-desc": (a, b) => (b.year ?? 0) - (a.year ?? 0),
     };
     return [...list].sort(sorters[sort]);
-  }, [items, type, q, status, fuel, make, sort]);
+  }, [items, type, q, status, fuel, make, sort, deadline, today]);
 
   const typeCounts = useMemo(
     () => ({
@@ -220,6 +248,17 @@ export function CarsTable({
           ))}
         </select>
         <select
+          value={deadline}
+          onChange={(e) => setDeadline(e.target.value as DeadlineFilter)}
+          className="field h-10 !w-auto"
+          aria-label="Filtrar por IUC e inspeção"
+        >
+          <option value="">IUC e inspeção: todas</option>
+          <option value="iuc">IUC a pagar ou em atraso</option>
+          <option value="inspection">Inspeção a vencer ou em atraso</option>
+          <option value="missing">Sem datas</option>
+        </select>
+        <select
           value={sort}
           onChange={(e) => setSort(e.target.value as SortKey)}
           className="field h-10 !w-auto"
@@ -261,6 +300,18 @@ export function CarsTable({
             }
           >
             Despublicar
+          </button>
+          <button
+            className="btn-ghost h-9 px-4"
+            disabled={pending}
+            onClick={() => {
+              const due = filtered.filter((i) => selected.has(i.id) && canMarkIucPaid(i.iucDue, today)).length;
+              if (!due) return void toast.error("Nenhuma das selecionadas tem IUC deste ano ou em atraso por pagar.");
+              if (confirm(`Marcar o IUC como pago em ${due} ${due === 1 ? "viatura" : "viaturas"}? As datas passam para o ano seguinte.`))
+                run(() => markIucPaid(selectedIds), "IUC pago.");
+            }}
+          >
+            IUC pago
           </button>
           <button
             className="h-9 rounded-full border border-red-500/40 px-4 text-red-300 hover:bg-red-500/10 disabled:opacity-60"
@@ -362,6 +413,8 @@ export function CarsTable({
                           </p>
                           <p className="text-xs text-paper/50">
                             {car.year} · {car.fuel} · {car.mediaCount} media
+                            {car.iucDue && isDue(car, car.iucDue, today) && <DueTag label="IUC" day={car.iucDue} today={today} />}
+                            {car.nextInspection && isDue(car, car.nextInspection, today) && <DueTag label="Inspeção" day={car.nextInspection} today={today} />}
                           </p>
                         </div>
                       </Link>

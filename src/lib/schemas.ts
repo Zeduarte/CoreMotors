@@ -3,6 +3,7 @@ import { z } from "zod";
 import { MOTORCYCLE_BODIES, isMotorcycleBody } from "./vehicle-categories";
 import { canonicalBrand } from "./brand-name";
 import { usernameProblem } from "./usernames";
+import { isIsoDay } from "./vehicle-deadlines";
 
 /**
  * Esquemas de validação partilhados (cliente + servidor).
@@ -133,6 +134,9 @@ export const carFormSchema = z
     service_book: z.boolean().default(false),
     warranty_months: optionalInt(0, 120),
     last_inspection: z.string().optional().or(z.literal("")),
+    // Prazos (0061), opcionais e só da equipa.
+    next_inspection: z.string().refine(isIsoDay, "Data inválida").optional().or(z.literal("")),
+    iuc_due: z.string().refine(isIsoDay, "Data inválida").optional().or(z.literal("")),
 
     // Exportação multi-canal (portais externos onde publicar)
     channels: z.array(z.string().trim().min(1)).default([]),

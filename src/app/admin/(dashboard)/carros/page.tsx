@@ -44,6 +44,8 @@ export default async function CarsPage({
     cover: coverImage(c),
     mediaCount: (c.car_media ?? []).length,
     updatedAt: c.updated_at,
+    nextInspection: c.next_inspection ?? null,
+    iucDue: c.iuc_due ?? null,
   }));
 
   return (
