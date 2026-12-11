@@ -6,7 +6,7 @@
 (() => {
   const PAGE = "coremotors-fast-page";
   const EXT = "coremotors-fast-ext";
-  const TYPES = new Set(["hello", "readGroups", "readPicker", "share", "searchGroups", "joinGroup", "setSchedules", "saveLogin", "forgetLogin", "switchAccount"]);
+  const TYPES = new Set(["hello", "readGroups", "readPicker", "share", "searchGroups", "joinGroup", "joinFirst", "setSchedules", "saveLogin", "forgetLogin", "switchAccount"]);
 
   window.addEventListener("message", (event) => {
     if (event.source !== window || event.origin !== location.origin) return;

@@ -853,9 +853,14 @@
     if (btn.state === "pending") return { status: "member", reason: "O pedido de adesão já estava feito.", stop: false };
     if (!btn.el) return { status: "failed", reason: "Não encontrei o botão Aderir neste grupo.", stop: false };
 
+    return joinArticle(art, btn.el);
+  }
+
+  /** Carrega no «Aderir» de um resultado e espera pelo que o Facebook responde. */
+  async function joinArticle(art, joinBtn) {
     const oldDialogs = new Set(dialogs());
     const limitBefore = count(JOIN_LIMIT, bodyText());
-    click(btn.el);
+    click(joinBtn);
 
     let questionsDialog = null;
     const end = Date.now() + 15000;
@@ -896,5 +901,47 @@
     return { status: "failed", reason: "Carreguei em Aderir, mas não vi o resultado. Veja o grupo no Facebook.", stop: false };
   }
 
-  window.__cmPartilhas = { scanGroups, shareToGroup, readPicker, scanSearch, joinFromSearch, searchQueries };
+  /**
+   * Na página de pesquisa de grupos: carrega em «Aderir», um a um e pela ordem
+   * da página, nos primeiros `max` grupos que ainda dão para aderir. Salta os
+   * que a conta já conhece (`skipKeys` = ids dos grupos, `skipNames` = nomes).
+   */
+  async function joinFirst(max, skipKeys, skipNames) {
+    if (loggedOut()) return { error: "O Facebook pediu para iniciar sessão. Inicie sessão e tente de novo." };
+    if (needsCheck()) return { error: "O Facebook pediu uma verificação. Conclua-a na janela do Facebook e tente de novo." };
+    const limit = Math.max(1, Math.min(50, Number(max) || 5));
+    const nameKey = (n) => norm(String(n || "")).replace(/[^a-z0-9]+/g, " ").trim();
+    const keys = new Set((Array.isArray(skipKeys) ? skipKeys : []).map((k) => String(k).toLowerCase()));
+    const names = new Set((Array.isArray(skipNames) ? skipNames : []).map(nameKey).filter(Boolean));
+    await waitFor(() => articles().length || NO_RESULTS.test(bodyText()), 20000);
+    const seen = new Set();
+    const results = [];
+    let idle = 0;
+    for (let round = 0; round < 60 && results.length < limit && idle < 4; round++) {
+      let progressed = false;
+      for (const art of articles()) {
+        if (results.length >= limit) break;
+        if (seen.has(art)) continue;
+        seen.add(art);
+        progressed = true;
+        const g = readArticle(art);
+        if (!g || g.state !== "join" || keys.has(g.key) || names.has(nameKey(g.name))) continue;
+        const btn = articleButton(art);
+        if (!btn.el) continue;
+        if (results.length) await sleep(3000 + Math.random() * 3000); // um pequeno intervalo entre grupos
+        const r = await joinArticle(art, btn.el);
+        results.push({ key: g.key, name: g.name, url: g.url, status: r.status, reason: r.reason });
+        if (r.stop) return { results, stop: true, reason: r.reason };
+      }
+      if (results.length >= limit) break;
+      idle = progressed ? 0 : idle + 1;
+      const last = articles().pop();
+      if (!last) break;
+      last.scrollIntoView({ block: "end" });
+      await sleep(1500);
+    }
+    return { results, stop: false };
+  }
+
+  window.__cmPartilhas = { scanGroups, shareToGroup, readPicker, scanSearch, joinFromSearch, joinFirst, searchQueries };
 })();

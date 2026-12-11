@@ -50,6 +50,15 @@ type Command =
     }
   | { type: "searchGroups"; payload: { query: string; max: number } }
   | { type: "joinGroup"; payload: { query: string; groupKey: string } }
+  | {
+      type: "joinFirst";
+      payload: {
+        query: string;
+        max: number;
+        skipKeys: string[];
+        skipNames: string[];
+      };
+    }
   | { type: "setSchedules"; payload: { items: FastScheduleItem[] } }
   | {
       type: "saveLogin";
@@ -234,6 +243,32 @@ export function fastJoinGroup(
   return send<FastJoinResult>(
     { type: "joinGroup", payload: { query, groupKey } },
     2 * 60_000,
+  );
+}
+
+export interface FastJoinFirstResult {
+  fbUserId: string;
+  results: {
+    key: string;
+    name: string;
+    url: string | null;
+    status: FastJoinResult["status"];
+    reason: string;
+  }[];
+  stop: boolean;
+  reason: string;
+}
+
+/** Abre a pesquisa por `query` e carrega em «Aderir» nos primeiros `max` grupos (saltando os conhecidos). */
+export function fastJoinFirst(
+  query: string,
+  max: number,
+  skipKeys: string[],
+  skipNames: string[],
+): Promise<FastJoinFirstResult> {
+  return send<FastJoinFirstResult>(
+    { type: "joinFirst", payload: { query, max, skipKeys, skipNames } },
+    2 * 60_000 + max * 30_000,
   );
 }
 

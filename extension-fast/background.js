@@ -97,6 +97,7 @@ async function handle(msg, sender) {
     if (msg.type === "share") return { ok: true, result: await share(msg.payload || {}) };
     if (msg.type === "searchGroups") return { ok: true, result: await searchGroups(msg.payload || {}) };
     if (msg.type === "joinGroup") return { ok: true, result: await joinGroup(msg.payload || {}) };
+    if (msg.type === "joinFirst") return { ok: true, result: await joinFirst(msg.payload || {}) };
     return { ok: false, error: "Pedido desconhecido." };
   } finally {
     job = null;
@@ -338,6 +339,32 @@ async function joinGroup({ query, groupKey }) {
     reason: String(r.reason || "").slice(0, 1000),
     stop: !!r.stop,
   };
+}
+
+/** Abre a pesquisa por `query` e adere, um a um, aos primeiros `max` grupos que dão (saltando os conhecidos). */
+async function joinFirst({ query, max, skipKeys, skipNames }) {
+  const q = cleanQuery(query);
+  if (!q) throw new Error("Palavra-chave inválida.");
+  const id = await fbUserId();
+  if (!id) throw new Error("Este Chrome não tem sessão no Facebook. Inicie sessão em facebook.com e tente de novo.");
+  const keys = (Array.isArray(skipKeys) ? skipKeys : []).filter((k) => typeof k === "string" && k.length <= 220).slice(0, 5000);
+  const names = (Array.isArray(skipNames) ? skipNames : []).filter((n) => typeof n === "string" && n.length <= 300).slice(0, 5000);
+  const tabId = await openWork(searchUrl(q));
+  await sleep(2500);
+  await inject(tabId);
+  await bringToFront();
+  const r = await call(tabId, "joinFirst", [Math.max(1, Math.min(50, Number(max) || 5)), keys, names]);
+  if (r.error) throw new Error(r.error);
+  const results = (Array.isArray(r.results) ? r.results : [])
+    .filter((x) => x && typeof x.key === "string" && /^[\w.-]{1,220}$/.test(x.key))
+    .map((x) => ({
+      key: x.key,
+      name: String(x.name || "").slice(0, 300),
+      url: typeof x.url === "string" && isFacebookUrl(x.url) ? x.url : null,
+      status: JOIN_STATUSES.has(x.status) ? x.status : "failed",
+      reason: String(x.reason || "").slice(0, 1000),
+    }));
+  return { fbUserId: id, results, stop: !!r.stop, reason: String(r.reason || "").slice(0, 1000) };
 }
 
 // ---------------------------------------------------------------------------

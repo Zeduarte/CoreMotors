@@ -26,7 +26,6 @@ import {
   effectiveKind,
   eligibleGroups,
   fastGroupKind,
-  fastJoinCandidates,
   formatPrice,
   isFastEligible,
   lastResultByGroup,
@@ -71,11 +70,9 @@ import {
   type FastWorker,
 } from "@/lib/fb-fast-db";
 import {
-  JOIN_RECOMMENDED_GAP_SECONDS,
   JOIN_RECOMMENDED_PER_DAY,
   JOIN_STATUS_LABEL,
   WEEKDAY_SHORT,
-  cleanFoundGroups,
   cleanKeywords,
   describeSchedule,
 } from "@/lib/fb-discovery";
@@ -84,9 +81,8 @@ import {
   fastHello,
   fastSaveLogin,
   fastSwitchAccount,
-  fastJoinGroup,
+  fastJoinFirst,
   fastReadPicker,
-  fastSearchGroups,
   fastSetSchedules,
   fastShare,
 } from "@/lib/fb-fast-extension";
@@ -920,87 +916,68 @@ export function FastSharesPanel({
     let joined = 0;
     const title = "A aderir a grupos novos";
     try {
-      outer: for (const kw of keywords) {
+      // Por palavra-chave: abre a pesquisa e carrega em «Aderir» nos primeiros
+      // grupos da página, um a um, saltando os que a conta já conhece.
+      for (const kw of keywords) {
         if (stopRef.current || tried >= max) break;
+        const want = max - tried;
         setJob({
           kind: "join",
           title,
           done: tried,
           total: max,
-          detail: `a pesquisar «${kw}»`,
+          detail: `«${kw}»: a aderir aos primeiros ${want} grupo${want === 1 ? "" : "s"}`,
           countdown: 0,
         });
-        let found;
+        const cur = stateRef.current;
+        const skipKeys = cur.joins
+          .filter((j) => j.fbUserId === fb && j.status !== "failed")
+          .map((j) => j.key);
+        const skipNames = accountOf(cur, fb).groups.map((g) => g.name);
+        let r;
         try {
-          found = cleanFoundGroups((await fastSearchGroups(kw, 60)).groups);
+          r = await fastJoinFirst(kw, want, skipKeys, skipNames);
         } catch (e) {
           toast.error(
             e instanceof Error ? e.message : `A pesquisa «${kw}» falhou.`,
           );
           continue;
         }
-        // Nunca tenta grupos que já estão na lista desta conta.
-        const candidates = fastJoinCandidates(
-          found,
-          kw,
-          stateRef.current.joins.filter((j) => j.fbUserId === fb),
-          accountOf(stateRef.current, fb).groups,
-        );
-        for (const g of candidates) {
-          if (stopRef.current || tried >= max) break outer;
-          if (tried > 0) {
-            await countdown(JOIN_RECOMMENDED_GAP_SECONDS, {
-              kind: "join",
-              title,
-              done: tried,
-              total: max,
-            });
-            if (stopRef.current) break outer;
-          }
-          setJob({
-            kind: "join",
-            title,
-            done: tried,
-            total: max,
-            detail: g.name,
-            countdown: 0,
-          });
-          let r;
-          try {
-            r = await fastJoinGroup(kw, g.key);
-          } catch (e) {
-            r = {
-              status: "failed" as const,
-              reason: e instanceof Error ? e.message : "Falhou.",
-              stop: true,
-            };
-          }
-          tried++;
-          if (r.status === "joined" || r.status === "requested") joined++;
-          const join: FastJoin = {
-            id: newId(),
-            key: g.key,
-            name: g.name,
-            url: g.url,
-            query: kw,
-            status: r.status,
-            reason: r.reason,
-            at: new Date().toISOString(),
-            fbUserId: fb,
-          };
+        const at = new Date().toISOString();
+        const joins: FastJoin[] = r.results.map((g) => ({
+          id: newId(),
+          key: g.key,
+          name: g.name,
+          url: g.url ?? `https://www.facebook.com/groups/${g.key}/`,
+          query: kw,
+          status: g.status,
+          reason: g.reason,
+          at,
+          fbUserId: fb,
+        }));
+        tried += joins.length;
+        joined += joins.filter(
+          (j) => j.status === "joined" || j.status === "requested",
+        ).length;
+        if (joins.length)
           setState((s) =>
             updateAccount(
-              { ...s, joins: [join, ...s.joins].slice(0, 1000) },
+              { ...s, joins: [...joins, ...s.joins].slice(0, 1000) },
               fb,
-              (a) => ({ ...a, groups: addJoinedGroup(a.groups, join) }),
+              (acc) => ({
+                ...acc,
+                groups: joins.reduce(
+                  (gs, j) => addJoinedGroup(gs, j),
+                  acc.groups,
+                ),
+              }),
             ),
           );
-          if (r.stop || r.status === "limited") {
-            toast.error(
-              `Parei: ${r.reason || "o Facebook não deixou continuar."}`,
-            );
-            break outer;
-          }
+        if (r.stop) {
+          toast.error(
+            `Parei: ${r.reason || "o Facebook não deixou continuar."}`,
+          );
+          break;
         }
       }
       toast.success(
@@ -2525,9 +2502,11 @@ function GroupsView({
         <p
           className={`text-xs ${joins24 >= JOIN_RECOMMENDED_PER_DAY ? "text-amber-300" : "text-paper/40"}`}
         >
-          Hoje (24 h): {joins24} adesões. Recomendado até{" "}
-          {JOIN_RECOMMENDED_PER_DAY} por dia, com {JOIN_RECOMMENDED_GAP_SECONDS}{" "}
-          s entre cada uma, para o Facebook não bloquear a conta.
+          Abre a pesquisa de cada palavra-chave e carrega em «Aderir» nos
+          primeiros grupos da página, um a um (uns segundos entre cada),
+          saltando os que esta conta já tem. Hoje (24 h): {joins24} adesões.
+          Recomendado até {JOIN_RECOMMENDED_PER_DAY} por dia, para o Facebook
+          não bloquear a conta.
         </p>
         <button
           type="button"
