@@ -257,6 +257,9 @@ export async function processWhatsAppNotifications(
   // Colegas que vão de férias nos próximos 7 dias (0041). A base de dados só
   // agenda entre as 9h e as 20h de Lisboa, e uma vez por período.
   await db.rpc("queue_whatsapp_leave_upcoming");
+  // IUC e inspeções (0061): no dia 1 e às segundas, também a partir das 9h. Sem
+  // a migração falha em silêncio.
+  await db.rpc("queue_whatsapp_deadlines");
 
   while (Date.now() - started < budgetMs) {
     const { data, error } = await db.rpc("claim_whatsapp_notifications", { batch: options.batch ?? 25 });

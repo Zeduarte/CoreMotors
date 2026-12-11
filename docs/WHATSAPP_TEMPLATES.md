@@ -124,6 +124,7 @@ Exemplos:
 Usado para avisos sobre o próprio backoffice:
 
 - o acesso ao WhatsApp dado pela Meta dura 60 dias e, quando expira, o WhatsApp todo pára (respostas do assistente e avisos). Uma semana antes, quem tem o separador Integrações recebe este aviso;
+- IUC e inspeções (`2 IUC em atraso: Honda PCX · AA-00-BB (30/04), …; 1 inspeção este mês: …`), para quem os ligou no perfil;
 - férias: um pedido à espera de decisão (`Rita Costa pediu férias de 2 a 6 de dezembro (5 dias) e aguarda a sua decisão`), a decisão (`o seu pedido de férias de 2 a 6 de dezembro (5 dias) foi aprovado por Ana Lopes`) e um colega que vai de férias nos próximos 7 dias (`Rita Costa vai estar de férias de 2 a 6 de dezembro (5 dias)`).
 
 O modelo anterior, `engineline_aviso`, tinha um link. Pode continuar na Meta; o site já não o usa.
@@ -292,6 +293,8 @@ Cada colaborador recebe um aviso se **todas** estas condições se cumprirem:
 | Viatura sai da oficina (cada vez que sai) | Viaturas | ligado | `engineline_novidade` |
 | Viatura publicada no site (a primeira vez) | Viaturas | ligado | `engineline_novidade` |
 | Preço alterado numa viatura publicada ou reservada | Viaturas | **desligado** | `engineline_novidade` |
+| Resumo mensal de IUC e inspeções: o que vence no mês e o que está em atraso (dia 1, a partir das 9h) | Viaturas, só os tipos a que tem acesso | **desligado** | `engineline_aviso_geral` |
+| Lembretes semanais de inspeção: as desta semana e as da próxima (segundas-feiras, a partir das 9h) | Viaturas, só os tipos a que tem acesso | **desligado** | `engineline_aviso_geral` |
 | Pedido de férias | quem pode decidir as férias dessa pessoa: o administrador; o chefe, para vendedores e mecânicos | ligado | `engineline_aviso_geral` |
 | Pedido de férias aprovado ou recusado | quem pediu | ligado | `engineline_aviso_geral` |
 | Colega vai de férias nos próximos 7 dias | toda a equipa, menos o próprio (só férias aprovadas; uma vez por período; enviado entre as 9h e as 20h) | ligado | `engineline_aviso_geral` |

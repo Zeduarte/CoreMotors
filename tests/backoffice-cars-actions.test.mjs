@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 // ---- Base de dados simulada ---------------------------------------------------
 let t; let rpcCalls; let deleteHook;
 function reset() {
-  t = { cars: [], car_media: [], leads: [], reservations: [], vehicle_financials: [], channel_listings: [], profiles: [] };
+  t = { cars: [], car_media: [], leads: [], reservations: [], vehicle_financials: [], channel_listings: [], profiles: [], notification_settings: [] };
   rpcCalls = [];
   deleteHook = () => null;
 }
@@ -325,4 +325,86 @@ await test('selling without a contact asks for price and date, needs Custos, and
   assert.equal((await cars.setCarStatus(CAR, 'published')).ok, true);
   assert.equal(t.vehicle_financials[0].sale_price, null);
   assert.equal(t.vehicle_financials[0].sold_on, null);
+});
+
+// ---- IUC e inspeção (0061) -------------------------------------------------------
+const deadlines = load('src/lib/actions/deadlines.ts');
+const rules = load('src/lib/vehicle-deadlines.ts');
+const thisYear = Number(rules.todayLisbon().slice(0, 4));
+
+await test('IUC pago: avança um ano, um segundo clique não avança outro, e só nos tipos da pessoa', async () => {
+  seed(); t.notification_settings = [{ id: 1, iuc_2027_month: 10 }];
+  t.cars[0].iuc_due = `${thisYear}-12-31`;
+  const first = await deadlines.markIucPaid([CAR]);
+  assert.equal(first.ok, true, first.error);
+  const next = rules.nextIucAfter(`${thisYear}-12-31`);
+  assert.equal(first.iuc_due, next); assert.equal(t.cars[0].iuc_due, next);
+  assert.equal(t.cars[0].iuc_paid_on, rules.todayLisbon());
+  const again = await deadlines.markIucPaid([CAR]);
+  assert.equal(again.ok, false); assert.match(again.error, /só se paga em/);
+  assert.equal(t.cars[0].iuc_due, next);
+
+  // Em lote: paga o que pode e diz o que ficou.
+  seed(); t.notification_settings = [];
+  t.cars[0].iuc_due = `${thisYear}-12-31`;
+  const bulk = await deadlines.markIucPaid([CAR, BIKE]);
+  assert.equal(bulk.ok, false);
+  assert.match(bulk.error, /^IUC pago em 1 viatura\. Ficaram como estavam — Yamaha MT-07: sem data/);
+
+  seed(); me = { id: 'u2', role: 'vendedor', allowed_vehicle_types: ['car'], allowed_sections: null };
+  t.cars[1].iuc_due = `${thisYear}-12-31`;
+  assert.match((await deadlines.markIucPaid([BIKE])).error, /tipo de viatura/);
+  assert.equal(t.cars[1].iuc_due, `${thisYear}-12-31`);
+});
+
+await test('inspeção feita: hoje passa a última, e a próxima tem de ser no futuro (ou ficar em branco)', async () => {
+  seed(); t.cars[0].next_inspection = rules.todayLisbon();
+  assert.match((await deadlines.markInspectionDone(CAR, rules.todayLisbon())).error, /depois de hoje/);
+  assert.match((await deadlines.markInspectionDone(CAR, '2099-02-31')).error, /depois de hoje/);
+  assert.equal((await deadlines.markInspectionDone(CAR, '2099-04-20')).ok, true);
+  assert.equal(t.cars[0].last_inspection, rules.todayLisbon()); assert.equal(t.cars[0].next_inspection, '2099-04-20');
+  assert.equal((await deadlines.markInspectionDone(CAR, '')).ok, true);
+  assert.equal(t.cars[0].next_inspection, null);
+});
+
+await test('gravar a ficha: guarda os prazos, não os apaga quando não vêm, e grava na mesma sem a migração 0061', async () => {
+  seed();
+  const values = { vehicle_type: 'car', make: 'BMW', model: '320d', year: 2020, mileage: 1000, fuel: 'Diesel', transmission: 'Manual', body: 'Berlina', doors: 5, seats: 5, price: 7000, status: 'published' };
+  assert.equal((await cars.updateCar(CAR, { ...values, next_inspection: '2027-04-20', iuc_due: '2027-10-31' })).ok, true);
+  assert.equal(t.cars[0].next_inspection, '2027-04-20'); assert.equal(t.cars[0].iuc_due, '2027-10-31');
+  assert.equal((await cars.updateCar(CAR, values)).ok, true);
+  assert.equal(t.cars[0].iuc_due, '2027-10-31', 'sem o campo no pedido, a data fica');
+  assert.equal((await cars.updateCar(CAR, { ...values, next_inspection: '', iuc_due: '' })).ok, true);
+  assert.equal(t.cars[0].iuc_due, null, 'apagada de propósito');
+  assert.equal((await cars.updateCar(CAR, { ...values, iuc_due: '2027-02-31' })).ok, false);
+
+  // O Supabase queixa-se de uma coluna de cada vez.
+  seed(); const real = db.from; let tries = 0;
+  db.from = (table) => {
+    const api = real(table); const update = api.update;
+    if (table === 'cars') api.update = (p) => {
+      tries++;
+      const missing = ['badges', 'iuc_due'].find((c) => c in p);
+      if (!missing) return update(p);
+      const fail = { eq: () => fail, select: () => fail, single: async () => ({ data: null, error: { message: `Could not find the '${missing}' column of 'cars' in the schema cache` } }) };
+      return fail;
+    };
+    return api;
+  };
+  try {
+    const r = await cars.updateCar(CAR, { ...values, mileage: 2222, iuc_due: '2027-10-31' });
+    assert.equal(r.ok, true, r.error); assert.equal(t.cars[0].mileage, 2222); assert.equal(tries, 3);
+  } finally { db.from = real; }
+});
+
+await test('mudar o mês de 2027 é só do administrador e leva as viaturas que tinham a outra data', async () => {
+  seed(); t.notification_settings = [{ id: 1, iuc_2027_month: 10 }];
+  t.cars[0].iuc_due = '2027-10-31'; t.cars[1].iuc_due = '2028-04-30';
+  me = { ...me, role: 'chefe' };
+  assert.equal((await deadlines.saveIuc2027Month(form({ iuc_2027_month: '7' }))).ok, false);
+  me = { ...me, role: 'admin' };
+  assert.equal((await deadlines.saveIuc2027Month(form({ iuc_2027_month: '4' }))).ok, false);
+  assert.equal((await deadlines.saveIuc2027Month(form({ iuc_2027_month: '7' }))).ok, true);
+  assert.equal(t.notification_settings[0].iuc_2027_month, 7);
+  assert.deepEqual(t.cars.map((c) => c.iuc_due), ['2027-07-31', '2028-04-30']);
 });

@@ -62,6 +62,8 @@ export const NOTIFICATION_EVENTS = [
   { key: "vehicle_prepared", section: "carros", family: "viatura", label: "Viaturas que saem da oficina e ficam prontas no stand", defaultOn: true },
   { key: "vehicle_published", section: "carros", family: "viatura", label: "Viaturas publicadas no site", defaultOn: true },
   { key: "vehicle_price_changed", section: "carros", family: "viatura", label: "Preço alterado numa viatura à venda", defaultOn: false },
+  { key: "deadlines_monthly", section: "carros", family: "aviso", label: "Resumo mensal de IUC e inspeções (dia 1, com o que está em atraso)", defaultOn: false },
+  { key: "inspection_weekly", section: "carros", family: "aviso", label: "Lembretes semanais de inspeção (às segundas, uma semana antes e na própria semana)", defaultOn: false },
   { key: "leave_requested", section: "perfil", family: "aviso", label: "Pedidos de férias à espera da minha decisão", defaultOn: true, roles: ["admin", "chefe"] },
   { key: "leave_decided", section: "perfil", family: "aviso", label: "Decisões sobre os meus pedidos de férias", defaultOn: true, roles: ["chefe", "vendedor", "mecanico"] },
   { key: "leave_upcoming", section: "perfil", family: "aviso", label: "Colegas que vão de férias nos próximos 7 dias", defaultOn: true },
@@ -254,6 +256,54 @@ function withPeriod(base: string, payload: Payload): string {
   return period ? `${base} ${period}` : base;
 }
 
+/** A Meta aceita 1024 caracteres com o texto fixo do modelo incluído. */
+const DEADLINES_MAX = 900;
+
+/** «31/10» ou, para dizer o dia da semana, «terça-feira, 20/04». */
+function dueLabel(value: unknown, weekday = false): string {
+  const iso = text(value);
+  if (!ISO_DAY.test(iso)) return "";
+  const short = `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+  if (!weekday) return short;
+  const name = new Intl.DateTimeFormat("pt-PT", { weekday: "long", timeZone: "UTC" }).format(new Date(`${iso}T00:00:00Z`));
+  return `${name}, ${short}`;
+}
+
+interface DeadlineGroup {
+  items: unknown;
+  /** O título, com o número de viaturas: «2 IUC em atraso». */
+  title: (n: number) => string;
+  /** Com o dia da semana (os lembretes de segunda-feira). */
+  weekday?: boolean;
+}
+
+/**
+ * «2 IUC em atraso: Honda PCX · AA-00-BB (30/04) e …; 1 inspeção este mês: …».
+ * Uma frota inteira com o mesmo prazo não cabe numa mensagem: mostra-se o que
+ * couber de cada grupo e «e mais N» — os números estão sempre todos.
+ */
+function deadlinesText(groups: DeadlineGroup[]): string {
+  const filled = groups
+    .map((g) => ({ ...g, list: Array.isArray(g.items) ? (g.items as Payload[]) : [] }))
+    .filter((g) => g.list.length > 0);
+  if (!filled.length) return "há prazos de IUC ou de inspeção por verificar";
+  for (let show = 8; ; show--) {
+    const out = filled
+      .map((g) => {
+        const names = g.list.slice(0, show).map((c) => {
+          const due = dueLabel(c.due, g.weekday);
+          return `${templateParam(vehicleLabel(c), 50)}${due ? ` (${due})` : ""}`;
+        });
+        const rest = g.list.length - names.length;
+        return `${g.title(g.list.length)}${names.length ? `: ${names.join(", ")}${rest > 0 ? ` e mais ${rest}` : ""}` : ""}`;
+      })
+      .join("; ");
+    if (out.length <= DEADLINES_MAX || show === 0) return out;
+  }
+}
+
+const inspections = (n: number) => (n === 1 ? "1 inspeção" : `${n} inspeções`);
+
 /**
  * As variáveis do modelo para um aviso. `null` = aviso desconhecido (um
  * registo antigo de uma versão que já não existe): não se envia.
@@ -372,6 +422,35 @@ export function buildNotification(
         params: [
           templateParam(leftWorkshop(payload), 160),
           templateParam(vehicleLabel(payload), 80),
+        ],
+      };
+    case "deadlines_monthly":
+      // O que já passou do prazo vem primeiro.
+      return {
+        family: "aviso",
+        params: [
+          templateParam(
+            deadlinesText([
+              { items: payload.late_iuc, title: (n) => `${n} IUC em atraso` },
+              { items: payload.late_inspections, title: (n) => `${inspections(n)} em atraso` },
+              { items: payload.iuc, title: (n) => `${n} IUC para pagar este mês` },
+              { items: payload.inspections, title: (n) => `${inspections(n)} este mês` },
+            ]),
+            DEADLINES_MAX,
+          ),
+        ],
+      };
+    case "inspection_weekly":
+      return {
+        family: "aviso",
+        params: [
+          templateParam(
+            deadlinesText([
+              { items: payload.this_week, title: (n) => `${inspections(n)} esta semana`, weekday: true },
+              { items: payload.next_week, title: (n) => `${inspections(n)} na próxima semana`, weekday: true },
+            ]),
+            DEADLINES_MAX,
+          ),
         ],
       };
     case "leave_requested":

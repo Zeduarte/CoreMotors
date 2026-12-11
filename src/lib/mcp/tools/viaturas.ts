@@ -78,6 +78,8 @@ const carFields = {
   service_book: z.boolean().describe("Livro de revisões"),
   warranty_months: z.number().int().min(0).max(120).nullable().describe("Garantia (meses)"),
   last_inspection: z.string().max(10).describe("Última inspeção (AAAA-MM-DD)"),
+  next_inspection: z.string().max(10).describe("Próxima inspeção (AAAA-MM-DD; privado)"),
+  iuc_due: z.string().max(10).describe("Data limite do IUC (AAAA-MM-DD; privado)"),
   channels: z.array(z.enum(CHANNEL_IDS as unknown as [string, ...string[]])).describe("Portais onde anunciar (ex.: olx)"),
   badges: z.array(z.string().max(40)).max(10).describe("Etiquetas (ids de Definições → Etiquetas)"),
   olx_attributes: z.record(z.union([z.string(), z.array(z.string())])).describe("Campos específicos do OLX"),
@@ -90,7 +92,7 @@ export function rowToForm(row: CarRow): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const k of FORM_KEYS) {
     const v = (row as unknown as Record<string, unknown>)[k];
-    out[k] = v === null || v === undefined ? (["variant", "license_plate", "color", "tagline", "description", "location", "last_inspection"].includes(k) ? "" : v ?? undefined) : v;
+    out[k] = v === null || v === undefined ? (["variant", "license_plate", "color", "tagline", "description", "location", "last_inspection", "next_inspection", "iuc_due"].includes(k) ? "" : v ?? undefined) : v;
   }
   return out;
 }
