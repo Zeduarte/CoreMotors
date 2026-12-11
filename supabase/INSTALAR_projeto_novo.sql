@@ -1,5 +1,5 @@
 -- ===========================================================================
--- INSTALAR_projeto_novo.sql — base de dados de um stand NOVO (0001 → 0059)
+-- INSTALAR_projeto_novo.sql — base de dados de um stand NOVO (0001 → 0061)
 --
 -- GERADO por scripts/sql-instalar.mjs a partir de supabase/migrations/.
 -- Não editar à mão: crie uma migração nova e corra o script.
@@ -6787,4 +6787,398 @@ grant select, insert, update, delete on public.fb_categories, public.fb_schedule
 revoke update, delete on public.fb_group_joins from authenticated;
 grant select, insert on public.fb_group_joins to authenticated;
 grant select (legal_name, nif, credit_intermediary_url) on public.site_settings to anon;
+commit;
+
+-- ---------------------------------------------------------------------------
+-- 0060_partilhas_fast.sql
+-- ---------------------------------------------------------------------------
+-- 0060 · Partilhas → Fast no servidor (várias contas do Facebook em paralelo)
+--
+-- Até aqui o Fast guardava tudo no browser. Para várias contas a partilhar ao
+-- mesmo tempo (um perfil do Chrome por conta) os dados passam a estar aqui:
+-- qualquer perfil do Chrome vê o mesmo painel, e cada um trabalha numa conta.
+--
+--  fb_fast_accounts   as contas do Facebook do Fast (nome, nome no Facebook,
+--                     id da conta) e o «trabalhador» que está a usá-la agora
+--                     (que perfil do Chrome, o que está a fazer, quando deu
+--                     sinal de vida). A palavra-passe NUNCA vem para aqui: fica
+--                     na extensão do Chrome.
+--  fb_fast_groups     a lista de grupos de cada conta, pela ordem da janela
+--                     «Partilhar num grupo» do Facebook.
+--  fb_fast_ads        os anúncios de cada conta.
+--  fb_fast_runs       as execuções (a em curso de cada anúncio tem ended_at
+--                     null); cada grupo tratado é acrescentado a `entries`.
+--  fb_fast_joins      as adesões a grupos novos.
+--  fb_fast_schedules  os horários de cada conta.
+--
+-- Tudo é pessoal (como nas Partilhas Low): cada utilizador só vê o seu, e só
+-- com o separador «partilhas». Pode ser corrida mais de uma vez.
+begin;
+
+create table if not exists public.fb_fast_accounts (
+  id             uuid primary key default gen_random_uuid(),
+  profile_id     uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  label          text not null check (length(trim(label)) between 1 and 60),
+  email          text not null default '' check (length(email) <= 200),
+  fb_name        text not null default '' check (length(fb_name) <= 100),
+  fb_user_id     text check (fb_user_id ~ '^[0-9]{1,30}$'),
+  position       integer not null default 0,
+  groups_read_at timestamptz,
+  join_keywords  text not null default '' check (length(join_keywords) <= 500),
+  join_max       integer not null default 5 check (join_max between 1 and 50),
+  -- O perfil do Chrome que está a trabalhar nesta conta: {chrome, title, done,
+  -- total, detail, at}. Livre quando null ou sem sinal de vida há 3 minutos.
+  worker         jsonb,
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now()
+);
+create unique index if not exists fb_fast_accounts_fb_user_idx
+  on public.fb_fast_accounts (profile_id, fb_user_id) where fb_user_id is not null;
+create index if not exists fb_fast_accounts_profile_idx on public.fb_fast_accounts (profile_id, position);
+
+drop trigger if exists trg_fb_fast_accounts_updated_at on public.fb_fast_accounts;
+create trigger trg_fb_fast_accounts_updated_at before update on public.fb_fast_accounts
+  for each row execute function public.set_updated_at();
+
+create table if not exists public.fb_fast_groups (
+  account_id  uuid not null references public.fb_fast_accounts (id) on delete cascade,
+  profile_id  uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  -- «nome:» + o nome normalizado (o grupo escolhe-se pelo nome na janela de partilha).
+  key         text not null check (length(key) between 1 and 320),
+  name        text not null check (length(trim(name)) between 1 and 300),
+  url         text check (url is null or (url ~* '^https://([a-z]+\.)?facebook\.com/' and length(url) <= 500)),
+  privacy     text check (privacy in ('public', 'private')),
+  -- A categoria escolhida à mão (null = pelo nome).
+  kind        text check (kind in ('car', 'moto', 'both', 'general', 'untyped', 'classic', 'parts', 'other')),
+  position    integer not null,
+  excluded    boolean not null default false,
+  added_at    timestamptz,
+  primary key (account_id, key)
+);
+create index if not exists fb_fast_groups_order_idx on public.fb_fast_groups (account_id, position);
+
+create table if not exists public.fb_fast_ads (
+  id          uuid primary key default gen_random_uuid(),
+  account_id  uuid not null references public.fb_fast_accounts (id) on delete cascade,
+  profile_id  uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  url         text not null check (url ~* '^https://([a-z]+\.)?facebook\.com/' and length(url) <= 1000),
+  name        text not null check (length(trim(name)) between 1 and 200),
+  price       numeric(12,2) check (price is null or price > 0),
+  type        text not null default 'car' check (type in ('car', 'motorcycle')),
+  filters     jsonb not null default '{}'::jsonb,
+  batch_size  integer not null default 5 check (batch_size between 1 and 50),
+  created_at  timestamptz not null default now()
+);
+create index if not exists fb_fast_ads_account_idx on public.fb_fast_ads (account_id, created_at);
+
+create table if not exists public.fb_fast_runs (
+  id          uuid primary key default gen_random_uuid(),
+  ad_id       uuid not null references public.fb_fast_ads (id) on delete cascade,
+  account_id  uuid not null references public.fb_fast_accounts (id) on delete cascade,
+  profile_id  uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  number      integer not null default 1 check (number > 0),
+  ad_name     text not null check (length(ad_name) <= 200),
+  ad_url      text not null check (length(ad_url) <= 1000),
+  ad_type     text not null default 'car' check (ad_type in ('car', 'motorcycle')),
+  fb_user_id  text check (fb_user_id ~ '^[0-9]{1,30}$'),
+  started_at  timestamptz not null default now(),
+  ended_at    timestamptz,
+  -- [{groupKey, groupName, groupUrl, status, reason, postUrl?, at}]
+  entries     jsonb not null default '[]'::jsonb check (jsonb_typeof(entries) = 'array')
+);
+-- Uma execução em curso por anúncio.
+create unique index if not exists fb_fast_runs_open_idx on public.fb_fast_runs (ad_id) where ended_at is null;
+create index if not exists fb_fast_runs_account_idx on public.fb_fast_runs (account_id, started_at desc);
+
+create table if not exists public.fb_fast_joins (
+  id          uuid primary key default gen_random_uuid(),
+  account_id  uuid not null references public.fb_fast_accounts (id) on delete cascade,
+  profile_id  uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  key         text not null check (length(key) between 1 and 220),
+  name        text not null check (length(name) <= 300),
+  url         text not null check (url ~* '^https://([a-z]+\.)?facebook\.com/' and length(url) <= 500),
+  query       text not null default '' check (length(query) <= 80),
+  status      text not null check (status in ('joined', 'requested', 'questions', 'member', 'limited', 'failed')),
+  reason      text not null default '' check (length(reason) <= 1000),
+  fb_user_id  text check (fb_user_id ~ '^[0-9]{1,30}$'),
+  at          timestamptz not null default now()
+);
+create index if not exists fb_fast_joins_account_idx on public.fb_fast_joins (account_id, at desc);
+
+create table if not exists public.fb_fast_schedules (
+  id           uuid primary key default gen_random_uuid(),
+  account_id   uuid not null references public.fb_fast_accounts (id) on delete cascade,
+  profile_id   uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  kind         text not null check (kind in ('share', 'join')),
+  ad_id        uuid references public.fb_fast_ads (id) on delete cascade,
+  at           text not null check (at ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'),
+  weekdays     smallint[] not null check (cardinality(weekdays) between 1 and 7),
+  enabled      boolean not null default true,
+  last_run_at  timestamptz,
+  "limit"      integer not null default 5 check ("limit" between 1 and 50),
+  check (kind = 'join' or ad_id is not null)
+);
+create index if not exists fb_fast_schedules_account_idx on public.fb_fast_schedules (account_id);
+
+-- ---------------------------------------------------------------------------
+-- RLS: cada um só o que é seu, e só com o separador
+-- ---------------------------------------------------------------------------
+alter table public.fb_fast_accounts enable row level security;
+alter table public.fb_fast_groups enable row level security;
+alter table public.fb_fast_ads enable row level security;
+alter table public.fb_fast_runs enable row level security;
+alter table public.fb_fast_joins enable row level security;
+alter table public.fb_fast_schedules enable row level security;
+
+revoke all on public.fb_fast_accounts, public.fb_fast_groups, public.fb_fast_ads,
+  public.fb_fast_runs, public.fb_fast_joins, public.fb_fast_schedules from anon;
+grant select, insert, update, delete on public.fb_fast_accounts, public.fb_fast_groups, public.fb_fast_ads,
+  public.fb_fast_runs, public.fb_fast_joins, public.fb_fast_schedules to authenticated;
+
+drop policy if exists "fb fast accounts: own" on public.fb_fast_accounts;
+create policy "fb fast accounts: own" on public.fb_fast_accounts for all to authenticated
+using (profile_id = auth.uid() and public.has_section('partilhas'))
+with check (profile_id = auth.uid() and public.has_section('partilhas'));
+
+-- Nas outras tabelas a conta (e o anúncio) têm de ser do próprio.
+do $$
+declare t text;
+begin
+  foreach t in array array['fb_fast_groups', 'fb_fast_ads', 'fb_fast_runs', 'fb_fast_joins', 'fb_fast_schedules'] loop
+    execute format('drop policy if exists "%s: own" on public.%I', t, t);
+    execute format($p$
+      create policy "%s: own" on public.%I for all to authenticated
+      using (profile_id = auth.uid() and public.has_section('partilhas'))
+      with check (
+        profile_id = auth.uid() and public.has_section('partilhas')
+        and exists (select 1 from public.fb_fast_accounts a where a.id = account_id and a.profile_id = auth.uid())
+      )$p$, t, t);
+  end loop;
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- Funções (correm com as permissões de quem chama: a RLS aplica-se)
+-- ---------------------------------------------------------------------------
+
+-- Acrescenta um grupo tratado à execução, sem reescrever os que lá estão
+-- (o painel noutro Chrome pode estar a mexer no resto).
+create or replace function public.fb_fast_append_entries(p_run uuid, p_entries jsonb)
+returns void language sql security invoker set search_path = public as $$
+  update public.fb_fast_runs
+     set entries = entries || p_entries
+   where id = p_run and jsonb_typeof(p_entries) = 'array';
+$$;
+
+-- Fica com a conta para um trabalho (partilhar, aderir, ler grupos): só se
+-- estiver livre, já for deste Chrome, ou o outro Chrome não dá sinal de vida
+-- há 3 minutos. Devolve true se ficou com ela. Serve também de sinal de vida.
+create or replace function public.fb_fast_claim(p_account uuid, p_chrome text, p_status jsonb)
+returns boolean language plpgsql security invoker set search_path = public as $$
+declare ok boolean;
+begin
+  update public.fb_fast_accounts
+     set worker = coalesce(p_status, '{}'::jsonb) || jsonb_build_object('chrome', p_chrome, 'at', now())
+   where id = p_account
+     and (worker is null
+          or worker->>'chrome' = p_chrome
+          or (worker->>'at')::timestamptz < now() - interval '3 minutes')
+  returning true into ok;
+  return coalesce(ok, false);
+end $$;
+
+create or replace function public.fb_fast_release(p_account uuid, p_chrome text)
+returns void language sql security invoker set search_path = public as $$
+  update public.fb_fast_accounts set worker = null
+   where id = p_account and worker->>'chrome' = p_chrome;
+$$;
+
+-- Um horário corre num só Chrome: o primeiro a marcá-lo fica com ele.
+create or replace function public.fb_fast_claim_schedule(p_schedule uuid)
+returns boolean language plpgsql security invoker set search_path = public as $$
+declare ok boolean;
+begin
+  update public.fb_fast_schedules set last_run_at = now()
+   where id = p_schedule and enabled
+     and (last_run_at is null or last_run_at < now() - interval '10 minutes')
+  returning true into ok;
+  return coalesce(ok, false);
+end $$;
+
+revoke all on function public.fb_fast_append_entries(uuid, jsonb) from public, anon;
+revoke all on function public.fb_fast_claim(uuid, text, jsonb) from public, anon;
+revoke all on function public.fb_fast_release(uuid, text) from public, anon;
+revoke all on function public.fb_fast_claim_schedule(uuid) from public, anon;
+grant execute on function public.fb_fast_append_entries(uuid, jsonb) to authenticated;
+grant execute on function public.fb_fast_claim(uuid, text, jsonb) to authenticated;
+grant execute on function public.fb_fast_release(uuid, text) to authenticated;
+grant execute on function public.fb_fast_claim_schedule(uuid) to authenticated;
+
+commit;
+commit;
+
+-- ---------------------------------------------------------------------------
+-- 0061_iuc_inspecao.sql
+-- ---------------------------------------------------------------------------
+-- IUC e inspeção: as datas de cada viatura e os avisos por WhatsApp.
+--
+-- Cada viatura ganha a data da próxima inspeção e a data limite do IUC (ambas
+-- opcionais). São da equipa: nenhuma fica visível ao público (0045: o `anon` lê
+-- `cars` coluna a coluna, e estas não entram na lista).
+--
+-- Dois avisos novos, do separador Viaturas, DESLIGADOS por defeito (cada pessoa
+-- liga-os em «O meu perfil»):
+--
+--   deadlines_monthly   no dia 1: IUC e inspeções do mês, e tudo o que está em atraso
+--   inspection_weekly   à segunda-feira: inspeções desta semana e da próxima
+--
+-- Agendam-se como o das férias (0041): a manutenção corre de 15 em 15 minutos
+-- e a função só age entre as 9h e as 20h de Lisboa, no dia certo; se às 9h
+-- falhar, sai mais tarde nesse dia. O índice único da 0036 (aviso, registo,
+-- pessoa) garante uma mensagem por pessoa e por período: o «registo» é o mês
+-- ou a semana. Cada pessoa só vê os tipos de viatura a que tem acesso, por isso
+-- a lista faz-se pessoa a pessoa. Sem nada a avisar, não há mensagem.
+--
+-- O texto vai no modelo «aviso geral», que já existe: nada a aprovar na Meta.
+--
+-- Pode correr-se mais do que uma vez. A 0060 é das Partilhas Fast (outra versão
+-- do site) e não faz falta aqui.
+begin;
+
+alter table public.cars
+  add column if not exists next_inspection date,
+  add column if not exists iuc_due         date,
+  -- Quando se deu o último IUC como pago.
+  add column if not exists iuc_paid_on     date;
+
+-- O mês em que a empresa paga o IUC em 2027 (Decreto-Lei 161/2026): outubro, ou
+-- julho quando o total passa de 500 €. Nos outros anos a data é fixa.
+alter table public.notification_settings
+  add column if not exists iuc_2027_month int not null default 10;
+alter table public.notification_settings drop constraint if exists notification_settings_iuc_2027_month;
+alter table public.notification_settings add constraint notification_settings_iuc_2027_month
+  check (iuc_2027_month in (7, 10));
+grant update (iuc_2027_month) on public.notification_settings to authenticated;
+
+-- A mesma função da 0044, com os avisos novos. O TypeScript
+-- (src/lib/notification-events.ts) tem os textos; um teste compara os dois.
+create or replace function public.notification_event_section(ev text)
+returns text language sql immutable set search_path = public as $$
+  select case ev
+    -- Contactos do site, um aviso por tipo de pedido.
+    when 'lead_contact'          then 'leads'
+    when 'lead_test_drive'       then 'leads'
+    when 'lead_offer'            then 'leads'
+    when 'lead_reservation'      then 'leads'
+    when 'lead_trade_in'         then 'leads'
+    when 'lead_order'            then 'leads'
+    when 'lead_alert'            then 'leads'
+    -- Pedido de visita ao stand: a equipa confirma ou recusa pelo WhatsApp.
+    when 'lead_visit'            then 'leads'
+    -- Um contacto atribuído, ou fechado por um colega: só para o responsável.
+    when 'lead_assigned'         then 'leads'
+    when 'lead_outcome'          then 'leads'
+    -- Uma reserva feita por um colega: quem vende tem de deixar de a oferecer.
+    when 'vehicle_reserved'      then 'leads'
+    -- E o contrário: vendida (deixar de oferecer) ou reserva terminada (voltar a).
+    when 'vehicle_sold'          then 'leads'
+    when 'reservation_ended'     then 'leads'
+    when 'testimonial_pending'   then 'testemunhos'
+    when 'vehicle_workshop'      then 'oficina'
+    when 'vehicle_created'       then 'carros'
+    when 'vehicle_prepared'      then 'carros'
+    when 'vehicle_published'     then 'carros'
+    when 'vehicle_price_changed' then 'carros'
+    -- IUC e inspeções: o resumo do dia 1 e os lembretes de segunda-feira.
+    when 'deadlines_monthly'     then 'carros'
+    when 'inspection_weekly'     then 'carros'
+    -- Férias: a área pessoal, que toda a gente tem.
+    when 'leave_requested'       then 'perfil'
+    when 'leave_decided'         then 'perfil'
+    when 'leave_upcoming'        then 'perfil'
+    -- O acesso dado pela Meta dura 60 dias; sem ele, o WhatsApp todo pára.
+    when 'whatsapp_expiring'     then 'integracoes'
+    else null end;
+$$;
+
+-- Desligado para quem nunca escolheu: o preço (0041) e estes dois.
+create or replace function public.notification_event_default(ev text)
+returns boolean language sql immutable set search_path = public as $$
+  select coalesce(ev not in ('vehicle_price_changed', 'deadlines_monthly', 'inspection_weekly'), true);
+$$;
+
+-- ---------------------------------------------------------------------------
+-- O agendamento
+-- ---------------------------------------------------------------------------
+
+-- As viaturas com um prazo num intervalo, dos tipos que a pessoa pode ver, por
+-- data: [{make, model, variant, plate, due}]. Vendidas não contam.
+create or replace function public.vehicle_deadlines(uid uuid, what text, from_day date, to_day date)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'make', c.make, 'model', c.model, 'variant', c.variant,
+           'plate', c.license_plate, 'due', c.due) order by c.due, c.make, c.model, c.id), '[]'::jsonb)
+    from (select id, make, model, variant, license_plate, vehicle_type, status,
+                 case what when 'iuc' then iuc_due when 'inspection' then next_inspection end as due
+            from public.cars) c
+   where c.status <> 'sold'
+     and c.due between from_day and to_day
+     and public.has_vehicle_type_for(uid, c.vehicle_type);
+$$;
+
+create or replace function public.queue_whatsapp_deadlines(agora timestamptz default now())
+returns int language plpgsql security definer set search_path = public as $$
+declare
+  hora_local timestamp := agora at time zone 'Europe/Lisbon';
+  hoje date := hora_local::date;
+  fim_do_mes date := (date_trunc('month', hora_local) + interval '1 month - 1 day')::date;
+  r record;
+  carga jsonb;
+  n int := 0;
+begin
+  if not coalesce((select whatsapp_enabled from public.notification_settings where id = 1), false) then
+    return 0;
+  end if;
+  if extract(hour from hora_local) < 9 or extract(hour from hora_local) >= 20 then return 0; end if;
+
+  if extract(day from hoje) = 1 then
+    for r in select profile_id from public.notification_recipients('deadlines_monthly', null, null) loop
+      carga := jsonb_build_object(
+        'month', hoje,
+        'iuc', public.vehicle_deadlines(r.profile_id, 'iuc', hoje, fim_do_mes),
+        'inspections', public.vehicle_deadlines(r.profile_id, 'inspection', hoje, fim_do_mes),
+        'late_iuc', public.vehicle_deadlines(r.profile_id, 'iuc', '-infinity', hoje - 1),
+        'late_inspections', public.vehicle_deadlines(r.profile_id, 'inspection', '-infinity', hoje - 1));
+      if carga -> 'iuc' <> '[]' or carga -> 'inspections' <> '[]'
+         or carga -> 'late_iuc' <> '[]' or carga -> 'late_inspections' <> '[]' then
+        n := n + public.queue_whatsapp_notice('deadlines_monthly',
+          md5('deadlines_monthly:' || hoje::text)::uuid, null, carga, null, array[r.profile_id]);
+      end if;
+    end loop;
+  end if;
+
+  if extract(isodow from hoje) = 1 then
+    for r in select profile_id from public.notification_recipients('inspection_weekly', null, null) loop
+      carga := jsonb_build_object(
+        'this_week', public.vehicle_deadlines(r.profile_id, 'inspection', hoje, hoje + 6),
+        'next_week', public.vehicle_deadlines(r.profile_id, 'inspection', hoje + 7, hoje + 13));
+      if carga -> 'this_week' <> '[]' or carga -> 'next_week' <> '[]' then
+        n := n + public.queue_whatsapp_notice('inspection_weekly',
+          md5('inspection_weekly:' || hoje::text)::uuid, null, carga, null, array[r.profile_id]);
+      end if;
+    end loop;
+  end if;
+  return n;
+end $$;
+
+do $$ declare sig text; begin
+  foreach sig in array array[
+    'vehicle_deadlines(uuid,text,date,date)',
+    'queue_whatsapp_deadlines(timestamptz)'
+  ] loop
+    execute 'revoke all on function public.' || sig || ' from public, anon, authenticated';
+    execute 'grant execute on function public.' || sig || ' to service_role';
+  end loop;
+end $$;
+
+commit;
 commit;

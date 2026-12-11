@@ -9,6 +9,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { connectAccount, disconnectAccount, type ConnectResult } from "@/lib/whatsapp/account";
 import { afterWrite } from "@/lib/whatsapp/after-write";
 import { handleInbound, toActor } from "@/lib/whatsapp/handle";
+import { getSiteVehicleTypes } from "@/lib/site-types-query";
 import { whatsAppNumber } from "@/lib/whatsapp/account";
 import { syncBusinessProfile, type ProfileResult } from "@/lib/whatsapp/profile";
 
@@ -72,10 +73,16 @@ export async function simulateInbound(data: FormData): Promise<SimulationResult>
   // proposta de teste nunca poder ser confirmada por engano a partir do WhatsApp.
   const from = `sim:${me.id}`;
 
+  // Só os tipos que o site vende, como no WhatsApp a sério e no backoffice.
+  const actor = toActor(me);
+  const siteTypes: readonly string[] = await getSiteVehicleTypes();
+  actor.tipos = actor.tipos.filter((t) => siteTypes.includes(t));
+  actor.tiposNoSite = actor.tipos;
+
   try {
     const result = await handleInbound(
       { from, text: parsed.data.text, type: "text" },
-      toActor(me),
+      actor,
       // Origem vazia → o link da imagem é um caminho relativo: abre no próprio
       // backoffice, sem depender de saber o domínio.
       { db, anthropic, origin: "" },

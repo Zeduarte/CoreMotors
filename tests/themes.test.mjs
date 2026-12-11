@@ -782,3 +782,67 @@ test("Core3 bottom switcher: shown on /motas, /moto4, /carros (and their pages),
   assert.match(html("/moto4"), /href="\/moto4" aria-current="page"/);
   assert.doesNotMatch(html("/moto4"), /href="\/motas" aria-current/);
 });
+
+test("Core3: pesquisa por nome no stock (marca, modelo ou versão), como no Core; o Core2 fica sem ela", () => {
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const render = (qs, props) => {
+    const { Core2Stock } = loader(nextMocks(React, {
+      "next/navigation": { useSearchParams: () => new URLSearchParams(qs) },
+      "@/components/vehicle/VehicleCard": {
+        VehicleCard: ({ vehicle }) => React.createElement("article", { "data-card": vehicle.slug }),
+      },
+    }))("src/components/themes/core2/Core2Stock.tsx");
+    return flat(renderToStaticMarkup(React.createElement(Core2Stock, props)));
+  };
+  const both = { vehicles: withPhotos(stockFixture()), siteTypes: ["car", "motorcycle"] };
+
+  // ?q=yamaha (o endereço do Core): só as Yamaha, com a caixa preenchida.
+  const html = render("q=yamaha", { ...both, search: true });
+  const boxes = [...html.matchAll(/<input type="search"[^>]*>/g)].map((m) => m[0]);
+  assert.equal(boxes.length, 2, "uma no cartão da Marca/Modelo (telemóvel) e outra por cima da lista (computador)");
+  for (const box of boxes) {
+    assert.match(box, /value="yamaha"/);
+    assert.match(box, /placeholder="Pesquisar marca, modelo ou versão…"/);
+    assert.match(box, /aria-label="Pesquisar viaturas"/);
+  }
+  const quick = html.match(/<div class="mb-4 space-y-4 [^"]*lg:hidden">([\s\S]*?)<\/div>/)?.[1] ?? "";
+  assert.ok(quick.indexOf('type="search"') >= 0 && quick.indexOf('type="search"') < quick.indexOf(">Marca<"), "no telemóvel, antes da Marca");
+  assert.match(html, /<div class="mb-4 hidden lg:block"><input type="search"/);
+  assert.deepEqual([...html.matchAll(/data-card="([^"]+)"/g)].map((m) => m[1]).filter((s, i, a) => a.indexOf(s) === i), ["tenere", "yfz"]);
+  assert.match(html, />2 veículos encontrados</);
+  assert.match(html, /aria-label="Tirar o filtro «yamaha»"/);
+
+  // Sem pesquisa no endereço: a caixa vazia e tudo à vista.
+  assert.match(render("", { ...both, search: true }), /<input type="search"[^>]*value=""/);
+  // O Core2 não a pediu: fica como estava.
+  assert.doesNotMatch(render("q=yamaha", both), /type="search"/);
+
+  // As páginas do Core3 (Motas, Moto 4, Carros e o Stock) ligam-na.
+  assert.match(readFileSync("src/components/themes/core3/Core3CategoryPage.tsx", "utf8"), /<Core2Stock [^>]*\bsearch\b/);
+  assert.match(readFileSync("src/app/(public)/inventario/page.tsx", "utf8"), /<Core2Stock [^>]*card="row" search \/>/);
+});
+
+test("Core3 on phones: the Motas · Moto 4 · Carros capsule sits in the middle of the screen, with room kept for the WhatsApp button", () => {
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const { Core3MobileNav } = loader(nextMocks(React, {
+    "next/navigation": { usePathname: () => "/motas", useSearchParams: () => new URLSearchParams() },
+    "framer-motion": { motion: { span: (p) => React.createElement("span", { className: p.className }) } },
+  }))("src/components/themes/core3/Core3MobileNav.tsx");
+  const three = [
+    { href: "/motas", label: "Motas" },
+    { href: "/moto4", label: "Moto 4" },
+    { href: "/carros", label: "Carros" },
+  ];
+  const html = renderToStaticMarkup(React.createElement(Core3MobileNav, { items: three }));
+  // Colunas iguais dos dois lados (centro), a da direita com o lugar do botão do WhatsApp.
+  assert.match(html, /<nav [^>]*class="[^"]*grid grid-cols-\[minmax\(0,1fr\)_auto_minmax\(4\.25rem,1fr\)\] px-4/);
+  assert.match(html, /<ul class="pointer-events-auto col-start-2 /);
+  assert.doesNotMatch(html, /pr-\[5\.25rem\]/, "já não empurra a cápsula para a esquerda");
+  // Nos telemóveis estreitos as opções encolhem um pouco, para caber ao centro.
+  assert.match(html, /px-4 py-2 text-\[0\.8rem\] max-\[413px\]:px-3 max-\[374px\]:px-2\.5/);
+  // Com duas opções, simplesmente ao centro.
+  const two = renderToStaticMarkup(React.createElement(Core3MobileNav, { items: three.slice(0, 2) }));
+  assert.match(two, /grid grid-cols-\[minmax\(0,1fr\)_auto_minmax\(0,1fr\)\] px-4/);
+});

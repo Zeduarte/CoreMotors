@@ -53,6 +53,10 @@ import { Core2Icon } from "./icons";
  *
  * No telemóvel, a coluna abre-se com o botão «Filtros». A pesquisa fica no
  * endereço, como no stock do Core (ver `src/themes/core2/stock.ts`).
+ *
+ * Com `search` (Core3), a caixa «Pesquisar marca, modelo ou versão…» do stock
+ * do Core: no telemóvel no cartão da Marca e do Modelo, no computador por cima
+ * da lista. Muda logo a lista (sem «Aplicar») e vai para o endereço como `?q=`.
  */
 export function Core2Stock({
   vehicles,
@@ -60,6 +64,7 @@ export function Core2Stock({
   fixedKinds,
   wide = false,
   card = "core",
+  search = false,
 }: {
   vehicles: Vehicle[];
   siteTypes: VehicleType[];
@@ -69,6 +74,8 @@ export function Core2Stock({
   fixedKinds?: StockKind[];
   /** «row»: o cartão deitado em todos os ecrãs, como nos destaques (Core3). */
   card?: "core" | "row";
+  /** A pesquisa por nome (marca, modelo ou versão), como no stock do Core (Core3). */
+  search?: boolean;
 }) {
   const kinds = useMemo(() => fixedKinds ?? kindsFor(siteTypes, vehicles), [fixedKinds, siteTypes, vehicles]);
   // O endereço manda (lido do router, como no Core): ao voltar da ficha, a
@@ -117,6 +124,14 @@ export function Core2Stock({
     setApplied((s) => ({ ...s, filters: { ...s.filters, ...patch } }));
     setDraft((s) => ({ ...s, filters: { ...s.filters, ...patch } }));
   };
+  // A pesquisa por nome muda logo a lista, como no stock do Core. Guarda-se como
+  // se escreve (os espaços contam a meio): a comparação é que ignora as pontas.
+  const setQuery = (text: string) => {
+    const query = text.trim() ? text : null;
+    setApplied((s) => ({ ...s, filters: { ...s.filters, base: { ...s.filters.base, query } } }));
+    setDraft((s) => ({ ...s, filters: { ...s.filters, base: { ...s.filters.base, query } } }));
+  };
+  const query = search ? { value: applied.filters.base.query ?? "", onChange: setQuery } : null;
   const openSheet = () => {
     // O painel abre com o que está aplicado (o que ficou por aplicar da última vez sai).
     setDraft(applied);
@@ -148,7 +163,12 @@ export function Core2Stock({
           </aside>
 
           <div className="min-w-0">
-            <QuickFilters vehicles={vehicles} filters={applied.filters} onChange={quick} />
+            {query && (
+              <div className="mb-4 hidden lg:block">
+                <SearchBox {...query} />
+              </div>
+            )}
+            <QuickFilters vehicles={vehicles} filters={applied.filters} onChange={quick} query={query} />
 
             {/* Barra de cima: filtros activos · quantos · ordenar. */}
             <div className="flex flex-wrap items-center gap-x-5 gap-y-3 rounded-xl border border-white/10 bg-ink-soft px-4 py-3 md:px-6">
@@ -252,10 +272,13 @@ function QuickFilters({
   vehicles,
   filters: f,
   onChange,
+  query,
 }: {
   vehicles: Vehicle[];
   filters: Core2Filters;
   onChange: (patch: Partial<Core2Filters>) => void;
+  /** A pesquisa por nome, antes da Marca (só quando a página a pede). */
+  query: SearchBoxProps | null;
 }) {
   const pool = useMemo(() => vehicles.filter((v) => inKinds(v, f.kinds)), [vehicles, f.kinds]);
   const makes = useMemo(() => makeOptions(pool, f.makes), [pool, f.makes]);
@@ -268,6 +291,7 @@ function QuickFilters({
 
   return (
     <div className="mb-4 space-y-4 rounded-2xl border border-white/10 bg-ink-soft p-4 lg:hidden">
+      {query && <SearchBox {...query} large />}
       <label className="block">
         <span className="mb-2 block text-xs font-semibold uppercase tracking-[0.15em] text-paper/55">Marca</span>
         <select
@@ -315,6 +339,31 @@ function QuickFilters({
   );
 }
 const MANY = "__varias__";
+
+interface SearchBoxProps {
+  value: string;
+  onChange: (text: string) => void;
+}
+
+/** A caixa de pesquisa do stock do Core, com o aspeto das caixas deste stock. */
+function SearchBox({ value, onChange, large = false }: SearchBoxProps & { large?: boolean }) {
+  return (
+    <input
+      type="search"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      // No telemóvel, «Pesquisar» no teclado fecha-o: a lista já está filtrada.
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+      }}
+      enterKeyHint="search"
+      autoComplete="off"
+      placeholder="Pesquisar marca, modelo ou versão…"
+      aria-label="Pesquisar viaturas"
+      className={`core2-select core2-search w-full ${large ? "!rounded-xl !px-4 !py-3 !text-base" : "!px-4 !py-2.5"}`}
+    />
+  );
+}
 
 // ---- Coluna dos filtros -----------------------------------------------------------
 

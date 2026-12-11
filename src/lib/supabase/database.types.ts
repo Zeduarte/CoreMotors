@@ -173,6 +173,10 @@ type CarsRow = {
   service_book: boolean;
   warranty_months: number | null;
   last_inspection: string | null;
+  /** Prazos (0061), só da equipa: nunca vão para o site. */
+  next_inspection?: string | null;
+  iuc_due?: string | null;
+  iuc_paid_on?: string | null;
   channels: string[];
   /** Categoria do OLX só desta viatura (0031); nulo = a padrão do tipo. */
   olx_category_id?: number | null;
@@ -224,6 +228,9 @@ type CarsInsert = {
   service_book?: boolean;
   warranty_months?: number | null;
   last_inspection?: string | null;
+  next_inspection?: string | null;
+  iuc_due?: string | null;
+  iuc_paid_on?: string | null;
   channels?: string[];
   olx_category_id?: number | null;
   olx_attributes?: Record<string, string | string[]>;
@@ -922,6 +929,8 @@ export type CustomerSettingsRow = {
 export type NotificationSettingsRow = {
   id: number;
   whatsapp_enabled: boolean;
+  /** Mês do IUC em 2027: 7 ou 10 (0061). */
+  iuc_2027_month?: number;
   updated_by: string | null;
   updated_at: string;
 };
@@ -1247,6 +1256,7 @@ export type Database = {
       };
       queue_whatsapp_expiry_warning: { Args: Record<string, never>; Returns: number };
       queue_whatsapp_leave_upcoming: { Args: { agora?: string }; Returns: number };
+      queue_whatsapp_deadlines: { Args: { agora?: string }; Returns: number };
       prune_notification_jobs: { Args: Record<string, never>; Returns: undefined };
       has_section: { Args: { section: string }; Returns: boolean };
       has_section_for: { Args: { uid: string; section: string }; Returns: boolean };

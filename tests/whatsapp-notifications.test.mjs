@@ -441,5 +441,63 @@ await test('leave: the request reaches who decides, the decision the requester, 
  for(const m of meta.sent)assert.deepEqual(paramsOf(m),['Rita Vendedora vai estar de férias de 2 a 4 de dezembro (3 dias)']);
 });
 
+// ---- IUC e inspeções (0061) -------------------------------------------------
+
+const deadlines=async(at)=>(await asServer('select public.queue_whatsapp_deadlines($1) n',[at])).rows[0].n;
+const prazo=(slug,make,model,plate,type,inspection,iuc,status='published')=>pg.query(
+ `insert into cars(slug,make,model,year,license_plate,fuel,transmission,body,status,price,vehicle_type,doors,next_inspection,iuc_due)
+  values($1,$2,$3,2020,$4,'Gasolina','Manual',$5,$6,1,$7,$8,$9,$10)`,
+ [slug,make,model,plate,type==='car'?'Berlina':'Naked',status,type,type==='car'?5:0,inspection,iuc]);
+const ligar=(who,...events)=>Promise.all(events.map(e=>pg.query(
+ 'insert into notification_preferences(profile_id,event,enabled) values($1,$2,true) on conflict (profile_id,event) do update set enabled=true',[who,e])));
+
+await test('IUC and inspections: opt-in, at 9h on day 1 and on Mondays, only the vehicle types of each person, once',async()=>{
+ // 20 de abril de 2027 é uma terça-feira, como no pedido.
+ await prazo('p-bmw','BMW','X1','AA-11-AA','car','2027-04-20','2027-04-30');
+ await prazo('p-mota','Honda','PCX','BB-22-BB','motorcycle',null,'2027-04-30');
+ await prazo('p-atraso','Seat','Ibiza','CC-33-CC','car','2027-03-15','2026-12-31');
+ await prazo('p-vendida','Fiat','Punto','DD-44-DD','car','2027-04-20','2027-04-30','sold');
+ await flush();meta.sent.length=0;
+ assert.equal(await deadlines('2027-04-01T09:00:00Z'),0,'ninguém ligou os avisos: desligados por defeito');
+ await ligar(vendedor,'deadlines_monthly','inspection_weekly');await ligar(soMotas,'deadlines_monthly','inspection_weekly');
+ // 1 de abril já é hora de verão: 7h59 UTC = 8h59 em Lisboa.
+ assert.equal(await deadlines('2027-04-01T07:59:00Z'),0,'antes das 9h');
+ assert.equal(await deadlines('2027-04-02T09:00:00Z'),0,'não é dia 1');
+ assert.equal(await deadlines('2027-04-01T08:00:00Z'),2);
+ assert.equal(await deadlines('2027-04-01T08:15:00Z'),0,'uma vez por mês');
+ assert.equal((await run()).sent,2);
+ const por=Object.fromEntries(meta.sent.map(m=>[m.to,paramsOf(m)[0]]));
+ assert.ok(meta.sent.every(m=>m.template.name==='engineline_aviso_geral'));
+ assert.equal(por['351912000002'],'1 IUC em atraso: Seat Ibiza · CC-33-CC (31/12); 1 inspeção em atraso: Seat Ibiza · CC-33-CC (15/03); '+
+  '2 IUC para pagar este mês: BMW X1 · AA-11-AA (30/04), Honda PCX · BB-22-BB (30/04); 1 inspeção este mês: BMW X1 · AA-11-AA (20/04)');
+ assert.equal(por['351912000005'],'1 IUC para pagar este mês: Honda PCX · BB-22-BB (30/04)','quem só tem motas não vê carros');
+
+ // Segundas: 5 (cedo demais), 12 (semana anterior), 19 (a própria semana).
+ meta.sent.length=0;
+ assert.equal(await deadlines('2027-04-05T08:00:00Z'),0);
+ assert.equal(await deadlines('2027-04-12T08:00:00Z'),1);
+ assert.equal(await deadlines('2027-04-13T08:00:00Z'),0,'à terça não');
+ assert.equal(await deadlines('2027-04-19T08:00:00Z'),1);
+ assert.equal(await deadlines('2027-04-19T10:00:00Z'),0);
+ assert.equal((await run()).sent,2);
+ assert.deepEqual(meta.sent.map(m=>paramsOf(m)[0]).sort(),[
+  '1 inspeção esta semana: BMW X1 · AA-11-AA (terça-feira, 20/04)',
+  '1 inspeção na próxima semana: BMW X1 · AA-11-AA (terça-feira, 20/04)']);
+ // Nada a avisar: nenhuma mensagem.
+ await pg.query("update cars set iuc_due=null,next_inspection=null where slug like 'p-%'");
+ assert.equal(await deadlines('2027-06-01T09:00:00Z'),0);
+ // As datas não se leem com a chave pública.
+ await assert.rejects(pg.transaction(async tx=>{await tx.exec('set local role anon');await tx.query('select iuc_due from cars');}),/permission denied/);
+});
+
+await test('a whole fleet with the same IUC date still fits in one WhatsApp message',()=>{
+ const car=(i)=>({make:'Harley-Davidson',model:`Electra Glide Ultra Limited ${i}`,plate:'AA-00-BB',due:'2027-10-31'});
+ const fleet=Array.from({length:80},(_,i)=>car(i));
+ const [p]=buildNotification('deadlines_monthly','x',{iuc:fleet,inspections:fleet,late_iuc:fleet,late_inspections:fleet}).params;
+ assert.ok(p.length<=900,`${p.length}`);assert.doesNotMatch(p,/…$/,'não acaba a meio');
+ for(const t of ['80 IUC em atraso','80 inspeções em atraso','80 IUC para pagar este mês','80 inspeções este mês'])assert.ok(p.includes(t),t);
+ assert.match(p,/ e mais \d+/);
+});
+
 server.close();
 await pg.close();

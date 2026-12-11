@@ -1,6 +1,6 @@
 import "server-only";
 import { cache } from "react";
-import { createClient } from "@/lib/supabase/server";
+import { readCurrentProfile } from "@/lib/current-profile";
 import { effectiveVehicleTypes } from "@/lib/permissions";
 import { getSiteVehicleTypes } from "@/lib/site-types-query";
 import { primaryType } from "@/lib/site-types";
@@ -18,46 +18,40 @@ export async function getPublicVehicleType(): Promise<VehicleType> {
 }
 
 /**
- * Tipos de viatura que o utilizador autenticado pode gerir (Utilizadores →
- * Carros/Motas). É o que o backoffice MOSTRA: tudo o que já existe desses
- * tipos, mesmo que o site deixe de vender um deles — para se poder acabar
- * contactos, visitas, oficina e vendas, e retirar anúncios dos portais.
- * Sem sessão ou sem perfil, devolve apenas carros — quem não está autenticado
- * não vê nada de qualquer forma, e assim nunca se assume acesso a mais.
+ * As permissões do utilizador autenticado (Utilizadores → Carros/Motas), sem
+ * olhar ao que o site vende. Sem sessão ou sem perfil, apenas carros — quem
+ * não está autenticado não vê nada de qualquer forma, e assim nunca se assume
+ * acesso a mais.
+ */
+const getPermittedVehicleTypes = cache(async (): Promise<VehicleType[]> => {
+  // A mesma leitura do perfil que o layout e a página já fizeram neste pedido.
+  const { profile } = await readCurrentProfile();
+  if (!profile) return ["car"];
+  return effectiveVehicleTypes(profile.role, profile.allowed_vehicle_types);
+});
+
+/**
+ * Os tipos de viatura que o backoffice MOSTRA: as permissões do utilizador que
+ * o site vende (Definições → Tipo de site). Num site «Só carros» não aparece
+ * nada de motas — viaturas, contactos, visitas, oficina, custos, relatórios,
+ * conector do Claude —, e vice-versa. Nada se apaga: ao voltar a «Carros e
+ * motas», tudo volta a aparecer. Pode ficar vazio (um vendedor só de motas num
+ * site só de carros não tem nada para ver).
  *
  * `cache` deduplica a leitura dentro do mesmo pedido: o layout e a página
  * chamam isto várias vezes.
  */
-export const getAllowedVehicleTypes = cache(
-  async (): Promise<VehicleType[]> => {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) return ["car"];
-    const { data } = await supabase
-      .from("profiles")
-      .select("role,allowed_vehicle_types")
-      .eq("id", user.id)
-      .maybeSingle();
-    if (!data) return ["car"];
-    return effectiveVehicleTypes(data.role, data.allowed_vehicle_types);
-  },
-);
-
-/**
- * Os tipos com que o utilizador trabalha NESTE site: as suas permissões que
- * o site vende (Definições → Tipo de site). Decide o que se pode criar ou pôr
- * à venda (nova viatura, duplicar, publicar, oficina, visita): num site só de
- * carros não se criam motas. Pode ficar vazio — um vendedor só de motas num
- * site só de carros não tem nada para pôr no site (`SiteTypeNotice` explica).
- * O filtro «Todos · Carros · Motas» segue o que o utilizador VÊ
- * (`getAllowedVehicleTypes`), para se poderem separar as do outro tipo.
- */
-export const getActiveVehicleTypes = cache(async (): Promise<VehicleType[]> => {
-  const [mine, site] = await Promise.all([getAllowedVehicleTypes(), getSiteVehicleTypes()]);
+export const getAllowedVehicleTypes = cache(async (): Promise<VehicleType[]> => {
+  const [mine, site] = await Promise.all([getPermittedVehicleTypes(), getSiteVehicleTypes()]);
   return mine.filter((t) => site.includes(t));
 });
+
+/**
+ * Os tipos com que o utilizador trabalha NESTE site: o que pode criar ou pôr à
+ * venda (nova viatura, duplicar, publicar, oficina, visita). É o mesmo que o
+ * backoffice mostra (`getAllowedVehicleTypes`): o tipo de site já entra lá.
+ */
+export const getActiveVehicleTypes = getAllowedVehicleTypes;
 
 /** O valor de `?tipo=` nos ecrãs do backoffice. */
 export type AdminTypeParam = "carros" | "motas";

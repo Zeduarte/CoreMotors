@@ -137,6 +137,9 @@ function toRow(
     service_book: values.service_book,
     warranty_months: values.warranty_months ?? null,
     last_inspection: values.last_inspection || null,
+    // Só quando vêm no pedido: quem grava sem estes campos não apaga as datas.
+    ...(values.next_inspection === undefined ? {} : { next_inspection: values.next_inspection || null }),
+    ...(values.iuc_due === undefined ? {} : { iuc_due: values.iuc_due || null }),
     channels: values.channels ?? [],
     olx_attributes: values.olx_attributes ?? {},
     badges: values.badges ?? [],
@@ -173,8 +176,9 @@ export async function createCar(input: unknown): Promise<SaveResult> {
 
   const row = { ...toRow(parsed.data), slug, created_by: user?.id ?? null };
   let { data, error } = await supabase.from("cars").insert(row).select("id, slug").single();
-  if (error && withoutOlxFields(error.message)) {
-    ({ data, error } = await supabase.from("cars").insert(stripOlxFields(row)).select("id, slug").single());
+  for (let safe = error && withoutMissing(row, error.message); error && safe; ) {
+    ({ data, error } = await supabase.from("cars").insert(safe).select("id, slug").single());
+    safe = error && withoutMissing(safe, error.message);
   }
 
   if (error || !data) {
@@ -232,13 +236,9 @@ export async function updateCar(
     .eq("id", id)
     .select("id, slug")
     .single();
-  if (error && withoutOlxFields(error.message)) {
-    ({ data, error } = await supabase
-      .from("cars")
-      .update(stripOlxFields(row))
-      .eq("id", id)
-      .select("id, slug")
-      .single());
+  for (let safe = error && withoutMissing(row, error.message); error && safe; ) {
+    ({ data, error } = await supabase.from("cars").update(safe).eq("id", id).select("id, slug").single());
+    safe = error && withoutMissing(safe, error.message);
   }
 
   if (error || !data) {
@@ -255,17 +255,18 @@ export async function updateCar(
 }
 
 /**
- * Colunas recentes (0032 `olx_attributes`, 0034 `badges`): sem a migração a
- * viatura grava na mesma, só sem elas — em vez de a ficha deixar de gravar.
+ * Colunas recentes (0032 `olx_attributes`, 0034 `badges`, 0061 os prazos): sem a
+ * migração a viatura grava na mesma, só sem elas — em vez de a ficha deixar de
+ * gravar. Nulo quando o erro é outro, ou quando já não há nada a tirar.
  */
-function withoutOlxFields(message: string): boolean {
-  return /olx_attributes|badges/.test(message);
-}
-function stripOlxFields<T extends { olx_attributes?: unknown; badges?: unknown }>(row: T): Omit<T, "olx_attributes" | "badges"> {
-  const { olx_attributes: _a, badges: _b, ...rest } = row;
-  void _a;
-  void _b;
-  return rest;
+const RECENT_COLUMNS: (keyof CarInsert)[][] = [
+  ["olx_attributes", "badges"],
+  ["next_inspection", "iuc_due"],
+];
+function withoutMissing<T extends Partial<CarInsert>>(row: T, message: string): T | null {
+  const group = RECENT_COLUMNS.find((cols) => cols.some((c) => message.includes(c)) && cols.some((c) => c in row));
+  if (!group) return null;
+  return Object.fromEntries(Object.entries(row).filter(([k]) => !(group as string[]).includes(k))) as T;
 }
 
 /** Erro da mudança de estado de uma viatura (ver `manualStatusError`). */
@@ -444,6 +445,10 @@ export async function duplicateCar(id: string): Promise<SaveResult> {
     updated_at: _u,
     published_at: _p,
     sold_at: _s,
+    // Os prazos são daquela viatura, não da cópia.
+    next_inspection: _n,
+    iuc_due: _i,
+    iuc_paid_on: _ip,
     ...rest
   } = src;
   /* eslint-enable @typescript-eslint/no-unused-vars */

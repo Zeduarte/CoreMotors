@@ -31,7 +31,7 @@ async function render() {
   const site = $("site");
   site.replaceChildren();
   if (!origin) {
-    site.append(el("p", { className: "muted", textContent: "Abra o separador Partilhas do backoffice e clique outra vez neste ícone para autorizar o site." }));
+    site.append(el("p", { className: "muted", textContent: "Abra o separador Partilhas → Fast do backoffice e clique outra vez neste ícone para autorizar o site." }));
   } else if (list.includes(origin)) {
     site.append(el("p", {}, ["Este site está autorizado: ", el("code", { textContent: origin })]));
   } else {
@@ -67,6 +67,28 @@ async function render() {
     }
   };
   const fb = (await read("i_user")) || (await read("c_user"));
+  const { logins, sessions } = await chrome.storage.local.get(["logins", "sessions"]);
+  const nl = logins && typeof logins === "object" ? Object.keys(logins).length : 0;
+  const ns = sessions && typeof sessions === "object" ? Object.keys(sessions).length : 0;
+  const box = $("saved");
+  box.replaceChildren();
+  box.append(
+    el("span", {
+      textContent: nl || ns
+        ? `${nl} login${nl === 1 ? "" : "s"} e ${ns} sess${ns === 1 ? "ão" : "ões"} do Facebook guardados só neste Chrome. `
+        : "Nenhum login guardado.",
+    }),
+  );
+  if (nl || ns) {
+    const wipe = el("button", { textContent: "Apagar todos" });
+    wipe.addEventListener("click", async () => {
+      if (!confirm("Apagar os logins e sessões guardados? Para mudar de conta terá de os guardar de novo no backoffice.")) return;
+      await chrome.storage.local.remove(["logins", "sessions"]);
+      render();
+    });
+    box.append(wipe);
+  }
+
   $("fb").textContent = fb ? `Sessão iniciada (conta ${fb}).` : "Sem sessão. Inicie sessão em facebook.com.";
 }
 

@@ -8,8 +8,16 @@ import { toast } from "sonner";
 import { homeContentSchema, type HomeContentValues } from "@/lib/schemas";
 import { DEFAULT_HOME_CONTENT } from "@/lib/home-content";
 import { saveHomeContent } from "@/lib/actions/content";
+import type { VehicleType } from "@/lib/vehicle-categories";
 
-export function HomeContentForm({ initial }: { initial: HomeContentValues }) {
+export function HomeContentForm({
+  initial,
+  siteTypes,
+}: {
+  initial: HomeContentValues;
+  /** O que o site vende: num site de um só tipo, o topo é desse tipo (sem escolha). */
+  siteTypes: readonly VehicleType[];
+}) {
   const router = useRouter();
   const [brands, setBrands] = useState<string[]>(initial.brands);
   const [brandInput, setBrandInput] = useState("");
@@ -64,6 +72,7 @@ export function HomeContentForm({ initial }: { initial: HomeContentValues }) {
       {/* HERO */}
       <Section title="Destaque (topo)">
         <div className="space-y-4">
+          {siteTypes.length > 1 && (
           <Field label="Imagem e textos do topo">
             <select className="field" {...register("heroType")}>
               <option value="auto">Automático (carros; num site só de motas, motas)</option>
@@ -75,6 +84,7 @@ export function HomeContentForm({ initial }: { initial: HomeContentValues }) {
               venda (Definições → Tipo de site); senão fica o automático.
             </p>
           </Field>
+          )}
           <Field label="Etiqueta (eyebrow)" error={errors.hero?.eyebrow?.message}>
             <input className="field" {...register("hero.eyebrow")} />
           </Field>
@@ -274,7 +284,7 @@ export function HomeContentForm({ initial }: { initial: HomeContentValues }) {
         </div>
       </Section>
 
-      <div className="sticky bottom-0 md:bottom-[4.75rem] -mx-2 flex items-center justify-between gap-3 border-t border-white/10 bg-ink/90 px-2 py-4 backdrop-blur">
+      <div className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] md:bottom-[4.75rem] -mx-2 flex items-center justify-between gap-3 border-t border-white/10 bg-ink/90 px-2 py-4 backdrop-blur">
         <button type="button" onClick={resetToDefault} className="btn-ghost">
           Repor original
         </button>

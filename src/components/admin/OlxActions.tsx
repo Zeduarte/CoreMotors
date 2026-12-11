@@ -13,7 +13,16 @@ import {
 import { readOlxAdverts } from "@/lib/actions/olx-adverts";
 import type { OlxCategory } from "@/lib/olx/categories";
 
-export function OlxActions({ configured, connected }: { configured: boolean; connected: boolean }) {
+export function OlxActions({
+  configured,
+  connected,
+  types,
+}: {
+  configured: boolean;
+  connected: boolean;
+  /** Os tipos que o backoffice mostra: só se escolhe categoria para esses. */
+  types: readonly string[];
+}) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [candidates, setCandidates] = useState<OlxActionResult["candidates"]>({});
@@ -62,7 +71,7 @@ export function OlxActions({ configured, connected }: { configured: boolean; con
         )}
       </div>
 
-      {(["car", "motorcycle"] as const).map((t) => {
+      {(["car", "motorcycle"] as const).filter((t) => types.includes(t)).map((t) => {
         const lista: OlxCategory[] = candidates?.[t] ?? [];
         if (!lista.length) return null;
         return (

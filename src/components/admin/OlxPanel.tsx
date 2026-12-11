@@ -3,8 +3,7 @@ import { olxConfigured } from "@/lib/olx/client";
 import { REMOTE_STATUS_LABEL } from "@/lib/olx/lifecycle";
 import { site } from "@/lib/site";
 import { currentSuggestions } from "@/lib/olx/links";
-import { getCurrentProfile } from "@/lib/admin-queries";
-import { canUseVehicleType } from "@/lib/vehicle-access";
+import { getAllowedVehicleTypes } from "@/lib/vehicle-context";
 import { olxCallbackUrl } from "@/app/api/olx/redirect";
 import { OlxActions } from "./OlxActions";
 import { OlxAdvertsTable, type AdvertRowView } from "./OlxAdvertsTable";
@@ -21,10 +20,11 @@ import { OlxDefaultCategories } from "./OlxDefaultCategories";
 export async function OlxPanel({ status, detalhe }: { status?: string; detalhe?: string }) {
   const configured = olxConfigured();
   const db = createAdminClient();
-  // O cliente de serviço não tem a RLS por tipo: as sugestões e a lista para
-  // associar só trazem viaturas dos tipos de quem vê (como as ações exigem).
-  const me = await getCurrentProfile();
-  const canUse = (type: string | null | undefined) => !!me && canUseVehicleType(me, type);
+  // O cliente de serviço não tem a RLS por tipo: as sugestões, a lista para
+  // associar e os anúncios só trazem viaturas dos tipos que o backoffice mostra
+  // (os de quem vê que o site vende — num site só de carros, nada de motas).
+  const types: string[] = await getAllowedVehicleTypes();
+  const canUse = (type: string | null | undefined) => types.includes(type ?? "car");
   const [conn, cats, erros, contas, viaturas, sugestoes] = db
     ? await Promise.all([
         db.from("olx_connection").select("olx_user_name,expires_at,city_id,updated_at").eq("id", 1).maybeSingle(),
@@ -50,7 +50,8 @@ export async function OlxPanel({ status, detalhe }: { status?: string; detalhe?:
     const preco = comPreco && c.price ? ` · ${Number(c.price).toLocaleString("pt-PT")} €` : "";
     return `${[c.make, c.model, c.variant].filter(Boolean).join(" ")}${c.license_plate ? ` · ${c.license_plate}` : ""}${preco}`;
   };
-  const linhas = contas?.data ?? [];
+  // Um anúncio associado a uma viatura de um tipo que não se mostra fica de fora.
+  const linhas = (contas?.data ?? []).filter((a) => !a.car_id || !carros.has(a.car_id) || canUse(carros.get(a.car_id)?.vehicle_type));
   const associadas = new Set(linhas.map((a) => a.car_id).filter(Boolean));
   const anuncios: AdvertRowView[] = linhas.map((a) => {
     const s = sugestoes.get(a.id);
@@ -142,6 +143,7 @@ export async function OlxPanel({ status, detalhe }: { status?: string; detalhe?:
 
       {ligado && (
         <OlxDefaultCategories
+          types={types}
           current={{
             car: categorias.get("car")?.category_name || null,
             motorcycle: categorias.get("motorcycle")?.category_name || null,
@@ -149,7 +151,7 @@ export async function OlxPanel({ status, detalhe }: { status?: string; detalhe?:
         />
       )}
 
-      <OlxActions configured={configured} connected={ligado} />
+      <OlxActions configured={configured} connected={ligado} types={types} />
 
       {ligado && <OlxAdvertsTable adverts={anuncios} cars={livres} readAt={lidos} />}
 

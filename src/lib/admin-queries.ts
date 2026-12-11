@@ -35,49 +35,8 @@ function tallyBrands(makes: string[]): { name: string; value: number }[] {
   return [...m.values()].sort((a, b) => b.value - a.value);
 }
 
-export interface ProfileRead {
-  /** O Supabase reconheceu a sessão. */
-  signedIn: boolean;
-  profile: ProfileRow | null;
-  /**
-   * Porque não há perfil: o código e a mensagem do Supabase, `sem-perfil` (a
-   * conta não tem linha em `profiles`) ou o código do erro de sessão. Nunca o
-   * email nem o nome.
-   */
-  problem: string | null;
-}
-
-/**
- * O perfil do utilizador autenticado e, se não houver, porquê. O erro da
- * leitura vai para os logs: engolido, uma sessão sem perfil legível parecia
- * «sem sessão» e o backoffice entrava num ciclo de redirecionamentos.
- */
-export async function readCurrentProfile(): Promise<ProfileRead> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-  if (!user) {
-    const problem = authError ? String(authError.code ?? authError.status ?? "sessao") : null;
-    return { signedIn: false, profile: null, problem };
-  }
-  const { data, error } = await supabase
-    .from("profiles")
-    .select("*")
-    .eq("id", user.id)
-    .maybeSingle();
-  if (error) {
-    const problem = `${error.code ?? "sem código"}: ${error.message ?? ""}`.trim();
-    console.warn(`perfil: o Supabase recusou a leitura (${problem})`);
-    return { signedIn: true, profile: null, problem };
-  }
-  if (!data) {
-    console.warn("perfil: a conta tem sessão mas não tem perfil (profiles)");
-    return { signedIn: true, profile: null, problem: "sem-perfil" };
-  }
-  return { signedIn: true, profile: data, problem: null };
-}
+export { readCurrentProfile, type ProfileRead } from "@/lib/current-profile";
+import { readCurrentProfile } from "@/lib/current-profile";
 
 /** Perfil (role) do utilizador autenticado. */
 export async function getCurrentProfile(): Promise<ProfileRow | null> {
@@ -88,14 +47,24 @@ export async function getCurrentProfile(): Promise<ProfileRow | null> {
  * Todas as viaturas (carros e motas) com a sua media — para a listagem do
  * backoffice. `tipo` (`carros`/`motas`) restringe a um só tipo.
  */
-export async function getAdminCars(tipo?: string | null): Promise<CarWithMedia[]> {
+export async function getAdminCars(tipo?: string | null, limit?: number): Promise<CarWithMedia[]> {
   const supabase = await createClient();
   const types = await getAdminVehicleTypes(tipo);
-  const cars = await allRows((a,b) => supabase.from("cars").select("*, car_media(*)").in("vehicle_type", types).order("updated_at", {ascending:false}).order("id").range(a,b)) as unknown as CarWithMedia[];
+  const query = (a: number, b: number) => supabase.from("cars").select("*, car_media(*)").in("vehicle_type", types).order("updated_at", {ascending:false}).order("id").range(a,b);
+  // Com `limit` (ex.: as últimas do Dashboard) basta uma página pequena, em vez
+  // de descarregar o stock inteiro com todas as fotos. A folga cobre as da oficina.
+  const cars = (limit ? await firstPage(query(0, limit + 24)) : await allRows(query)) as unknown as CarWithMedia[];
   // As que estão na oficina só aparecem lá; entram aqui ao serem preparadas.
   // Filtra-se aqui e não na query: pedir `status <> 'workshop'` à BD rebenta
   // se a migração 0027 (que cria esse estado) ainda não tiver sido aplicada.
-  return cars.filter((c) => c.status !== "workshop");
+  const visible = cars.filter((c) => c.status !== "workshop");
+  return limit ? visible.slice(0, limit) : visible;
+}
+
+async function firstPage<T>(q: PromiseLike<{ data: T[] | null; error: { message: string } | null }>): Promise<T[]> {
+  const { data, error } = await q;
+  if (error) throw new Error(error.message);
+  return data ?? [];
 }
 
 /** Um carro por id, com media ordenada. */

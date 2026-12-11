@@ -31,5 +31,6 @@ yarn-error.log*
 *.tsbuildinfo
 
 
-# ZIP da extensão Partilhas (gerado por scripts/build-extension.mjs)
+# ZIP da extensão Partilhas Fast (gerado por scripts/build-extension.mjs)
 /public/extensao/
+

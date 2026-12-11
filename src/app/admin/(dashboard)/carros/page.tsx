@@ -6,7 +6,6 @@ import { coverImage } from "@/lib/mappers";
 import { CarsTable, type CarListItem } from "@/components/admin/CarsTable";
 import { typeChoice } from "@/components/admin/TypeFilter";
 import { getActiveVehicleTypes, getAllowedVehicleTypes, getSiteVehicleTypes } from "@/lib/vehicle-context";
-import { SiteTypeNotice } from "@/components/admin/SiteTypeNotice";
 
 export const dynamic = "force-dynamic";
 
@@ -44,6 +43,8 @@ export default async function CarsPage({
     cover: coverImage(c),
     mediaCount: (c.car_media ?? []).length,
     updatedAt: c.updated_at,
+    nextInspection: c.next_inspection ?? null,
+    iucDue: c.iuc_due ?? null,
   }));
 
   return (
@@ -61,12 +62,6 @@ export default async function CarsPage({
           </Link>
         )}
       </div>
-      <SiteTypeNotice
-        className="mb-6"
-        allowedTypes={allowedTypes}
-        siteTypes={siteTypes}
-        isAdmin={me.role === "admin"}
-      />
 
       <CarsTable
         items={items}

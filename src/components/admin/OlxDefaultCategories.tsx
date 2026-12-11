@@ -8,8 +8,11 @@ import { OlxCategoryPicker } from "./OlxCategoryPicker";
 
 type Tipo = "car" | "motorcycle";
 
-/** Categoria padrão do OLX para carros e para motas, escolhida na árvore do OLX. */
-export function OlxDefaultCategories({ current }: { current: Record<Tipo, string | null> }) {
+/**
+ * Categoria padrão do OLX para carros e para motas, escolhida na árvore do OLX.
+ * Só os tipos que o backoffice mostra (`types`): num site só de carros, só carros.
+ */
+export function OlxDefaultCategories({ current, types }: { current: Record<Tipo, string | null>; types: readonly string[] }) {
   const router = useRouter();
   const [open, setOpen] = useState<Tipo | null>(null);
   const [pending, start] = useTransition();
@@ -21,7 +24,7 @@ export function OlxDefaultCategories({ current }: { current: Record<Tipo, string
         Onde os anúncios ficam no OLX. Cada viatura pode ter outra, escolhida na sua ficha.
       </p>
       <ul className="mt-3 space-y-3 text-sm">
-        {(["car", "motorcycle"] as const).map((t) => (
+        {(["car", "motorcycle"] as const).filter((t) => types.includes(t)).map((t) => (
           <li key={t}>
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-paper/70">{t === "car" ? "Carros" : "Motas"}:</span>

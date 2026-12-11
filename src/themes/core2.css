@@ -48,6 +48,13 @@
 :is([data-site-theme="core2"], [data-site-theme="core3"]) .core2-stock .core2-select:focus-visible {
   border-color: var(--accent);
 }
+/* A pesquisa por nome (Core3) usa o aspeto das caixas, mas escreve-se nela. */
+:is([data-site-theme="core2"], [data-site-theme="core3"]) .core2-stock .core2-search {
+  cursor: text;
+}
+:is([data-site-theme="core2"], [data-site-theme="core3"]) .core2-stock .core2-search::placeholder {
+  color: rgb(var(--paper) / 0.4);
+}
 
 /* Barra deslizante: a parte escolhida na cor de destaque (`--fill`, do componente). */
 :is([data-site-theme="core2"], [data-site-theme="core3"]) .core2-stock .core2-range {

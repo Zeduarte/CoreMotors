@@ -258,10 +258,13 @@ async function processOne(
             : {}),
         })
       : null;
-    // Só se criam viaturas dos tipos que o site vende (Definições → Tipo de site).
+    // Só os tipos que o site vende (Definições → Tipo de site), como no
+    // backoffice: num site só de carros, as ordens por WhatsApp nem veem nem
+    // criam motas.
     const actor = toActor(profile);
     const siteTypes: readonly string[] = await siteVehicleTypes(db);
-    actor.tiposNoSite = actor.tipos.filter((t) => siteTypes.includes(t));
+    actor.tipos = actor.tipos.filter((t) => siteTypes.includes(t));
+    actor.tiposNoSite = actor.tipos;
     result = await handleInbound(
       { from: msg.from, text: msg.text, type: msg.type, ...(msg.media ? { media: msg.media } : {}) },
       actor,

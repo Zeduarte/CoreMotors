@@ -283,3 +283,39 @@ test("backoffice uploads: the server picks the path; only car folders and image/
       assert.deepEqual(await U.getUploadTargets(bad), { ok: false, error: "Ficheiros inválidos." });
   });
 });
+
+test("backoffice uploads: when R2 does not take the photos, the message says why (CORS or keys)", async () => {
+  const car = "11111111-1111-4111-8111-111111111111";
+  const targets = [1, 2].map((n) => ({ path: `${car}/0000000${n}-0000-4000-8000-000000000000.jpg`, url: `https://r2.test/${n}`, headers: {} }));
+  const M = loader({ "@/lib/actions/upload": { getUploadTargets: async () => ({ ok: true, mode: "r2", targets }) } })("src/lib/media-upload.ts");
+  const files = [new File(["a"], "a.jpg", { type: "image/jpeg" }), new File(["b"], "b.jpg", { type: "image/jpeg" })];
+  const realFetch = globalThis.fetch;
+  const run = async (answer) => {
+    globalThis.fetch = async (url) => answer(url);
+    try {
+      return await M.uploadMediaFiles({}, files, { scope: "car", carId: car });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+
+  const ok = await run(() => new Response(null, { status: 200 }));
+  assert.deepEqual(ok, { paths: targets.map((t) => t.path), error: undefined });
+
+  // O browser bloqueia o envio (regra CORS do bucket em falta): o fetch falha sem resposta.
+  const blocked = await run(() => {
+    throw new TypeError("Load failed");
+  });
+  assert.deepEqual(blocked.paths, [null, null]);
+  assert.match(blocked.error, /CORS/);
+  assert.match(blocked.error, /Testar ligação/);
+
+  // O R2 responde mas recusa (chaves ou bucket errados).
+  const refused = await run((url) => new Response(null, { status: url.endsWith("/2") ? 403 : 200 }));
+  assert.deepEqual(refused.paths, [targets[0].path, null]);
+  assert.match(refused.error, /erro 403/);
+  assert.doesNotMatch(refused.error, /CORS/);
+
+  assert.equal(M.r2UploadError({ blocked: 0, status: null }, "https://coremotors.pt"), undefined);
+  assert.match(M.r2UploadError({ blocked: 2, status: null }, "https://coremotors.pt"), /CORS para https:\/\/coremotors\.pt/);
+});

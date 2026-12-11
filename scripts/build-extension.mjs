@@ -1,5 +1,6 @@
-// Gera public/extensao/coremotors-partilhas.zip a partir da pasta extension/,
-// para o separador Partilhas do backoffice a oferecer para descarregar.
+// Gera public/extensao/coremotors-partilhas-fast.zip a partir da pasta
+// extension-fast/, para o separador Partilhas do backoffice a oferecer para
+// descarregar.
 // Corre antes do dev e do build (package.json); o ZIP não vai para o Git.
 //
 // ZIP escrito à mão (deflate do zlib + CRC-32): evita uma dependência só para isto.
@@ -12,10 +13,11 @@ import { readdirSync, readFileSync, mkdirSync, writeFileSync, statSync, existsSy
 import { join, relative, sep } from "node:path";
 import { deflateRawSync } from "node:zlib";
 
-const SRC = "extension";
+const SRC = "extension-fast";
 const OUT_DIR = join("public", "extensao");
-const OUT = join(OUT_DIR, "coremotors-partilhas.zip");
-const PREFIX = "coremotors-partilhas/";
+const OUT = join(OUT_DIR, "coremotors-partilhas-fast.zip");
+const PREFIX = "coremotors-partilhas-fast/";
+const NAME = "CoreMotors Partilhas Fast";
 
 const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
   let c = n;
@@ -38,7 +40,7 @@ function files(dir) {
 const DOS_TIME = 0;
 const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
 
-function buildZip() {
+function buildZip(SRC, PREFIX) {
   const locals = [];
   const centrals = [];
   let offset = 0;
@@ -91,10 +93,10 @@ function buildZip() {
 
 statSync(join(SRC, "manifest.json"));
 mkdirSync(OUT_DIR, { recursive: true });
-const zip = buildZip();
+const zip = buildZip(SRC, PREFIX);
 writeFileSync(OUT, zip);
 const version = JSON.parse(readFileSync(join(SRC, "manifest.json"), "utf8")).version;
-console.log(`extensão v${version}: ${OUT} (${(zip.length / 1024).toFixed(1)} KB)`);
+console.log(`extensão Fast v${version}: ${OUT} (${(zip.length / 1024).toFixed(1)} KB)`);
 
 /** A pasta do Chrome, de EXTENSION_SYNC_DIR (ambiente primeiro, depois .env.local). */
 function syncDir() {
@@ -112,9 +114,9 @@ if (dir) {
   const manifest = join(dir, "manifest.json");
   let ok = false;
   try {
-    ok = JSON.parse(readFileSync(manifest, "utf8")).name === "CoreMotors Partilhas";
+    ok = JSON.parse(readFileSync(manifest, "utf8")).name === NAME;
   } catch {}
-  if (!ok) console.warn(`extensão: ${dir} não tem a extensão CoreMotors Partilhas; não copiei nada.`);
+  if (!ok) console.warn(`extensão: ${dir} não tem a extensão ${NAME}; não copiei nada.`);
   else {
     for (const path of files(SRC)) {
       const to = join(dir, relative(SRC, path));

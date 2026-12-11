@@ -139,7 +139,7 @@
   const LIMIT_REASON =
     "O Facebook limitou temporariamente a frequência de publicações. A fila parou: espere até o Facebook voltar a permitir e verifique este grupo antes de tentar de novo.";
 
-  // ---- Ler a lista de grupos ------------------------------------------------
+  // ---- Nomes dos grupos -----------------------------------------------------
 
   const GENERIC = new Set([
     "groups", "grupos", "view group", "ver grupo", "visitar grupo", "see more", "ver mais", "choose a group",
@@ -156,56 +156,6 @@
     return line;
   }
 
-  async function scanGroups() {
-    if (loggedOut()) return { error: "O Facebook pediu para iniciar sessão. Inicie sessão e tente de novo." };
-    if (needsCheck()) return { error: "O Facebook pediu uma verificação. Conclua-a na janela do Facebook e tente de novo." };
-    await waitFor(() => document.querySelector('[role="main"] a[href*="/groups/"]'), 20000);
-
-    const found = new Map();
-    let stable = 0;
-    let lastHeight = 0;
-    for (let round = 0; round < 150; round++) {
-      const before = found.size;
-      const main = document.querySelector('[role="main"]') || document.body;
-      for (const a of main.querySelectorAll('a[href*="/groups/"]')) {
-        if (!isVisible(a)) continue;
-        let u;
-        try {
-          u = new URL(a.href);
-        } catch {
-          continue;
-        }
-        const parts = u.pathname.split("/").filter(Boolean);
-        if (parts[0] !== "groups" || parts.length !== 2) continue;
-        if (["joins", "discover", "create", "feed"].includes(parts[1])) continue;
-        if (found.has(parts[1])) continue;
-        const name = cleanGroupName(a.getAttribute("aria-label") || a.innerText || a.textContent);
-        if (name) found.set(parts[1], { key: parts[1], name, url: `https://www.facebook.com/groups/${parts[1]}/` });
-      }
-
-      // Desce na lista (o Facebook vai carregando mais grupos ao fazer scroll).
-      const scroller = (() => {
-        const all = [document.scrollingElement, ...main.querySelectorAll("*")].filter(Boolean);
-        const candidates = all.filter((el) => {
-          const pageScroller = el === document.scrollingElement;
-          const oy = getComputedStyle(el).overflowY;
-          return el.scrollHeight > el.clientHeight + 80 && el.clientHeight > 100 && (pageScroller || oy === "auto" || oy === "scroll");
-        });
-        candidates.sort((x, y) => y.querySelectorAll('a[href*="/groups/"]').length - x.querySelectorAll('a[href*="/groups/"]').length);
-        return candidates[0] || document.scrollingElement;
-      })();
-      const top = scroller.scrollTop;
-      scroller.scrollTop = Math.min(top + Math.max(400, scroller.clientHeight * 0.85), scroller.scrollHeight);
-      await sleep(stable ? 1500 : 800); // sem novidades: dá mais tempo ao Facebook para carregar
-      const height = scroller.scrollHeight;
-      const moved = scroller.scrollTop > top || height > lastHeight;
-      lastHeight = height;
-      if (found.size === before && !moved) stable++;
-      else stable = 0;
-      if (stable >= 6) break;
-    }
-    return { groups: [...found.values()] };
-  }
 
   // ---- Partilhar num grupo ----------------------------------------------------
 
@@ -263,6 +213,21 @@
     });
   }
 
+  /**
+   * As pesquisas a tentar na janela «Partilhar num grupo»: o nome como está, sem
+   * emojis nem símbolos, as primeiras 4 e 2 palavras, e a palavra mais longa.
+   */
+  function searchQueries(name) {
+    const plain = String(name || "")
+      .replace(/[^\p{L}\p{N}\s&'-]/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const words = plain.split(" ").filter((w) => w.length > 1);
+    const longest = [...words].sort((a, b) => b.length - a.length)[0] || "";
+    const out = [String(name || "").trim(), plain, words.slice(0, 4).join(" "), words.slice(0, 2).join(" "), longest.length >= 5 ? longest : ""];
+    return [...new Set(out.filter((q) => q.length >= 3))].slice(0, 5);
+  }
+
   /** Id do grupo no endereço (/groups/<id>/), para escolher o grupo certo entre nomes repetidos. */
   function groupKeyOf(url) {
     try {
@@ -309,7 +274,10 @@
         for (const option of [el.getAttribute("aria-label") || "", ...lines]) {
           const ok = key(option);
           if (!ok) continue;
-          const s = ok === k ? 3 : ok.length >= 8 && (ok.startsWith(k) || k.startsWith(ok)) ? 2 : 0;
+          // Parcial só quando o Facebook cortou o nome («Carros usados Po…»): nunca
+          // um grupo com mais palavras («Carros usados Lisboa» por «Carros usados»).
+          const cut = /(…|\.\.\.)\s*$/.test(option.trim());
+          const s = ok === k ? 3 : ok.length >= 8 && k.startsWith(ok) && (cut || ok.length >= k.length - 2) ? 2 : 0;
           if (s > score) score = s;
           if (s === 3 && option.replace(/\s+/g, " ").trim() === wanted.replace(/\s+/g, " ").trim()) caseExact = true;
         }
@@ -322,7 +290,9 @@
       const byRow = new Map();
       for (const f of best) {
         const prev = byRow.get(f.row);
-        if (!prev || area(f.el) < area(prev.el)) byRow.set(f.row, { ...f, caseExact: f.caseExact || (prev && prev.caseExact) });
+        // O mais pequeno; com o mesmo tamanho, o de dentro (clicar na moldura não aciona o botão).
+        const better = !prev || area(f.el) < area(prev.el) || (area(f.el) === area(prev.el) && prev.el.contains(f.el));
+        if (better) byRow.set(f.row, { ...f, caseExact: f.caseExact || (prev && prev.caseExact) });
       }
       best = [...byRow.values()];
       if (best.length > 1) {
@@ -360,43 +330,60 @@
    * depois de Publicar costuma trazer «Ver publicação»). Normalizados para
    * https://www.facebook.com/groups/<grupo>/posts/<id>/.
    */
+  function postUrlOf(href) {
+    let u;
+    try {
+      u = new URL(href, location.href);
+    } catch {
+      return null;
+    }
+    if (!/(^|\.)facebook\.com$/.test(u.hostname)) return null;
+    const m = u.pathname.match(/^\/groups\/([^/]+)\/(?:posts|permalink)\/(\d+)/);
+    if (m) return `https://www.facebook.com/groups/${m[1]}/posts/${m[2]}/`;
+    if (u.pathname === "/permalink.php" && u.searchParams.get("story_fbid") && u.searchParams.get("id"))
+      return `https://www.facebook.com/permalink.php?story_fbid=${u.searchParams.get("story_fbid")}&id=${u.searchParams.get("id")}`;
+    return null;
+  }
+
   function postLinks() {
     const out = [];
+    const here = postUrlOf(location.href);
+    if (here) out.push(here);
     for (const a of document.querySelectorAll("a[href]")) {
-      let u;
-      try {
-        u = new URL(a.href, location.href);
-      } catch {
-        continue;
-      }
-      if (!/(^|\.)facebook\.com$/.test(u.hostname)) continue;
-      const m = u.pathname.match(/^\/groups\/([^/]+)\/(?:posts|permalink)\/(\d+)/);
-      if (m) out.push(`https://www.facebook.com/groups/${m[1]}/posts/${m[2]}/`);
-      else if (u.pathname === "/permalink.php" && u.searchParams.get("story_fbid") && u.searchParams.get("id"))
-        out.push(`https://www.facebook.com/permalink.php?story_fbid=${u.searchParams.get("story_fbid")}&id=${u.searchParams.get("id")}`);
+      const l = postUrlOf(a.href);
+      if (l) out.push(l);
     }
     return out;
   }
 
-  async function shareToGroup(groupName, groupUrl) {
-    const wantedKey = groupUrl ? groupKeyOf(groupUrl) : "";
-    if (loggedOut()) return { status: "attention", reason: "A sessão do Facebook não está iniciada neste Chrome.", stop: true };
-    if (postingLimit()) return { status: "rate_limited", reason: `${LIMIT_REASON} Este grupo ainda não foi submetido.`, stop: true };
-    if (needsCheck()) return { status: "attention", reason: "O Facebook pediu uma verificação. Conclua-a na janela do Facebook.", stop: true };
+  /**
+   * O «Ver publicação» do aviso «Partilhado no teu grupo». O Facebook não lhe
+   * põe o link da publicação no href (às vezes é o do anúncio): só ao clicar é
+   * que a página passa para /groups/<grupo>/permalink/<id>.
+   */
+  const VIEW_POST = /^(ver publica[cç][aã]o|view post|ver post)$/i;
+  const viewPostControls = () =>
+    [...document.querySelectorAll('a, [role="link"], [role="button"], span')].filter(
+      (el) => VIEW_POST.test(text(el).trim()) && isVisible(el) && !el.querySelector('a, [role="link"], [role="button"]'),
+    );
 
+  // ---- A janela «Partilhar num grupo» ------------------------------------------
+
+  /** Abre Partilhar → Grupo no anúncio aberto e devolve o campo de pesquisa da janela. */
+  async function openGroupPicker() {
     // 1. «Partilhar» no anúncio.
     const shareBtn = await waitFor(findShareButton, 30000);
     if (!shareBtn)
-      return { status: "failed", reason: "Não encontrei o botão Partilhar no anúncio. Confirme que o link abre o anúncio.", stop: true };
+      return { fail: { status: "failed", reason: "Não encontrei o botão Partilhar no anúncio. Confirme que o link abre o anúncio.", stop: true } };
     click(shareBtn);
 
     // 2. «Partilhar num grupo».
     const option = await waitFor(findGroupOption, 20000);
-    if (!option) return { status: "failed", reason: "Depois de Partilhar, não encontrei a opção «Grupo».", stop: true };
+    if (!option) return { fail: { status: "failed", reason: "Depois de Partilhar, não encontrei a opção «Grupo».", stop: true } };
     click(option);
-    if (needsCheck()) return { status: "attention", reason: "O Facebook pediu uma verificação. Nada foi publicado.", stop: true };
+    if (needsCheck()) return { fail: { status: "attention", reason: "O Facebook pediu uma verificação. Nada foi publicado.", stop: true } };
 
-    // 3. Pesquisar e escolher o grupo.
+    // 3. A janela com a lista dos grupos (e o campo «Pesquisar grupos»).
     await waitFor(topDialog, 15000);
     let search = await waitFor(findSearch, 15000);
     if (!search) {
@@ -408,16 +395,126 @@
         search = await waitFor(findSearch, 15000);
       }
     }
-    if (!search) return { status: "failed", reason: "Abri a escolha do grupo, mas não encontrei o campo de pesquisa.", stop: true };
+    if (!search) return { fail: { status: "failed", reason: "Abri a escolha do grupo, mas não encontrei o campo de pesquisa.", stop: true } };
+    return { search };
+  }
+
+  // «Public group», «Private group», «Grupo público», «Grupo privado»…
+  const PRIVACY = /^(public|private|visible|hidden)\s+group\b|^grupo\s+(p[uú]blico|privado|vis[ií]vel|oculto)\b/i;
+
+  /**
+   * As linhas da lista de grupos da janela, pela ordem: o nome (1.ª linha), se é
+   * público ou privado (2.ª linha) e o elemento a clicar (o mais interior).
+   */
+  function pickerEntries(d) {
+    if (!d) return [];
+    const cands = [];
+    for (const el of clickables(d)) {
+      if (el.matches('input,[role="combobox"],[role="searchbox"],[role="textbox"]')) continue;
+      const lines = text(el).split("\n").map((x) => x.trim()).filter(Boolean);
+      if (lines.length < 2 || lines.length > 4 || !PRIVACY.test(lines[1])) continue;
+      cands.push({ el, name: lines[0], privacy: /private|privado|hidden|oculto/i.test(lines[1]) ? "private" : "public" });
+    }
+    // Uma linha conta uma vez: fica o elemento mais interior (a moldura não aciona o clique).
+    const inner = cands.filter((c) => !cands.some((o) => o !== c && c.el.contains(o.el) && o.name === c.name));
+    return inner.map((c) => {
+      const a = c.el.querySelector('a[href*="/groups/"]') || c.el.closest('a[href*="/groups/"]');
+      const k = a ? groupKeyOf(a.href) : "";
+      return { ...c, url: k ? `https://www.facebook.com/groups/${k}/` : null };
+    });
+  }
+
+  /** Desce na lista da janela até ver `groupName` (nome igual); devolve { el } ou { ambiguous }. */
+  async function scrollPickerFor(pickerDialog, groupName, maxRounds = 80) {
+    const k = key(groupName);
+    if (!k) return null;
+    let stable = 0;
+    let lastCount = -1;
+    for (let round = 0; round < maxRounds; round++) {
+      const entries = pickerEntries(pickerDialog());
+      const same = entries.filter((e) => key(e.name) === k);
+      if (same.length === 1) return { el: same[0].el };
+      if (same.length > 1) {
+        const exact = same.filter((e) => e.name.replace(/\s+/g, " ").trim() === groupName.replace(/\s+/g, " ").trim());
+        return exact.length === 1 ? { el: exact[0].el } : { ambiguous: true };
+      }
+      const last = entries[entries.length - 1];
+      if (!last) return null;
+      const scroller = scrollParent(last.el);
+      const top = scroller ? scroller.scrollTop : 0;
+      last.el.scrollIntoView({ block: "start" });
+      if (scroller) scroller.scrollTop = Math.max(scroller.scrollTop, top + 300);
+      await sleep(600);
+      const moved = scroller && scroller.scrollTop !== top;
+      if (!moved && entries.length === lastCount) stable++;
+      else stable = 0;
+      lastCount = entries.length;
+      if (stable >= 3) return null;
+    }
+    return null;
+  }
+
+  /**
+   * Lê a lista da janela «Partilhar num grupo» do anúncio aberto, pela ordem em
+   * que o Facebook a mostra (só os grupos onde esta conta pode partilhar).
+   */
+  async function readPicker(max = 500) {
+    if (loggedOut()) return { error: "O Facebook pediu para iniciar sessão. Inicie sessão e tente de novo." };
+    if (needsCheck()) return { error: "O Facebook pediu uma verificação. Conclua-a na janela do Facebook e tente de novo." };
+    const opened = await openGroupPicker();
+    if (opened.fail) return { error: opened.fail.reason };
+    const search = opened.search;
+    const pickerDialog = () => (search.isConnected && search.closest('[role="dialog"]')) || topDialog();
+    await waitFor(() => pickerEntries(pickerDialog()).length > 0, 15000);
+    const found = new Map();
+    let stable = 0;
+    for (let round = 0; round < 200 && found.size < max; round++) {
+      const entries = pickerEntries(pickerDialog());
+      const before = found.size;
+      for (const e of entries) {
+        const k = key(e.name);
+        if (k && !found.has(k)) found.set(k, { name: e.name, privacy: e.privacy, url: e.url });
+      }
+      const last = entries[entries.length - 1];
+      if (!last) break;
+      const scroller = scrollParent(last.el);
+      const top = scroller ? scroller.scrollTop : 0;
+      last.el.scrollIntoView({ block: "start" });
+      if (scroller) scroller.scrollTop = Math.max(scroller.scrollTop, top + 300);
+      await sleep(stable ? 1200 : 600);
+      const moved = scroller && scroller.scrollTop !== top;
+      if (found.size === before && !moved) stable++;
+      else stable = 0;
+      if (stable >= 4) break;
+    }
+    if (!found.size) return { error: "Abri a janela «Partilhar num grupo», mas não encontrei grupos na lista." };
+    return { groups: [...found.values()] };
+  }
+
+  async function shareToGroup(groupName, groupUrl) {
+    const wantedKey = groupUrl ? groupKeyOf(groupUrl) : "";
+    if (loggedOut()) return { status: "attention", reason: "A sessão do Facebook não está iniciada neste Chrome.", stop: true };
+    if (postingLimit()) return { status: "rate_limited", reason: `${LIMIT_REASON} Este grupo ainda não foi submetido.`, stop: true };
+    if (needsCheck()) return { status: "attention", reason: "O Facebook pediu uma verificação. Conclua-a na janela do Facebook.", stop: true };
+
+    // 1–3. Partilhar → Grupo → a janela «Partilhar num grupo».
+    const opened = await openGroupPicker();
+    if (opened.fail) return opened.fail;
+    const search = opened.search;
 
     // A lista da janela (só as linhas que são grupos) e o aviso «nenhum grupo».
     const pickerDialog = () => (search.isConnected && search.closest('[role="dialog"]')) || topDialog();
+    // Na janela mais recente do Facebook as linhas nem sempre têm o link do grupo:
+    // nesse caso contam as linhas com nome (sem o campo de pesquisa).
     const groupRows = () => {
       const d = pickerDialog();
       if (!d) return [];
-      return [...d.querySelectorAll('[role="listitem"],[role="option"],[role="row"]')].filter(
-        (r) => isVisible(r) && r.querySelector('a[href*="/groups/"]'),
-      );
+      const rows = [...d.querySelectorAll('[role="listitem"],[role="option"],[role="row"]')].filter(isVisible);
+      const linked = rows.filter((r) => r.querySelector('a[href*="/groups/"]'));
+      if (linked.length) return linked;
+      const entries = pickerEntries(d).map((e) => e.el);
+      if (entries.length) return entries;
+      return rows.filter((r) => !r.querySelector("input,[role='combobox'],[role='searchbox']") && firstLine(r).length >= 2);
     };
     const noMatch = () => /nenhum grupo corresponde|no groups match|no groups found|no results|nothing found|sem resultados/i.test(text(pickerDialog() || document.body));
     const snapshot = () => groupRows().map((r) => firstLine(r)).join("|");
@@ -426,11 +523,16 @@
     await waitFor(() => groupRows().length > 0, 15000);
     await sleep(600);
 
-    const queries = [groupName];
-    const short = groupName.replace(/[^\p{L}\p{N}\s&-]/gu, " ").replace(/\s+/g, " ").trim().split(" ").slice(0, 4).join(" ");
-    if (short && short !== groupName) queries.push(short);
-    let result = null;
-    for (const q of queries) {
+    // A pesquisa do Facebook falha muitas vezes com o nome completo (emojis, «✔️»,
+    // «|», «&»…): tenta várias formas, da mais exata para a mais curta.
+    const queries = searchQueries(groupName);
+    // Primeiro sem escrever nada: a lista da janela, pela ordem, a descer até ao
+    // grupo (o nome é o que esta mesma janela mostrou quando a lista foi lida).
+    let result = await scrollPickerFor(pickerDialog, groupName);
+    let shown = []; // o que a janela mostrou na última pesquisa (para o motivo, se falhar)
+    for (const q of result && (result.el || result.ambiguous) ? [] : queries) {
+      clearField(search);
+      await sleep(250);
       const before = snapshot();
       typeInto(search, q);
       // Espera a lista reagir à pesquisa (mudou, ou «nenhum grupo»).
@@ -438,6 +540,7 @@
       await sleep(600);
       result = await waitFor(() => findGroupResult(groupName, wantedKey), 6000, 400);
       if (result && result.el) break;
+      shown = noMatch() ? [] : groupRows().map((r) => firstLine(r)).filter(Boolean).slice(0, 5);
     }
 
     // Último recurso, pelo id: lista completa, a descer até o encontrar
@@ -473,7 +576,13 @@
     if (!(result && result.el))
       return {
         status: "failed",
-        reason: `Não encontrei o grupo «${groupName}» na escolha do Facebook${wantedKey ? " (procurei pelo nome e pelo id na lista completa)" : ""}. Pode ter saído do grupo ou o grupo não permitir partilhas; volte a ler os grupos desta conta. Não foi submetido; a fila segue para o próximo.`,
+        reason: `Não encontrei o grupo «${groupName}» na escolha do Facebook (pesquisei por ${queries
+          .map((q) => `«${q}»`)
+          .join(", ")}${wantedKey ? " e pelo id na lista completa" : ""}). ${
+          shown.length
+            ? `A janela mostrou: ${shown.map((n) => `«${n.slice(0, 60)}»`).join(", ")}.`
+            : "A janela não mostrou nenhum grupo: o Facebook não deixa partilhar neste grupo com esta conta (só administradores publicam, não aceita partilhas, ou a adesão ainda está pendente)."
+        } Não foi submetido; a fila segue para o próximo.`,
         stop: false,
       };
     click(result.el);
@@ -497,10 +606,27 @@
     // Os links de publicações que já lá estavam (o anúncio pode ter alguns): só conta um novo.
     const oldLinks = new Set(postLinks());
     const newLink = () => postLinks().find((l) => !oldLinks.has(l)) || null;
+    const oldViews = new Set(viewPostControls());
+    const newView = () => viewPostControls().find((el) => !oldViews.has(el)) || null;
+    // Carrega no «Ver publicação» do aviso e espera que a página mostre a publicação.
+    const openView = async (el) => {
+      click(el);
+      for (let i = 0; i < 20; i++) {
+        await sleep(400);
+        const link = newLink();
+        if (link) return link;
+      }
+      return null;
+    };
     // Depois de confirmado, uns segundos para o aviso com «Ver publicação» aparecer.
     const withLink = async (r) => {
       let link = newLink();
-      for (let i = 0; !link && i < 6; i++) {
+      for (let i = 0; !link && i < 8; i++) {
+        const view = newView();
+        if (view) {
+          link = await openView(view);
+          break;
+        }
         await sleep(500);
         link = newLink();
       }
@@ -531,6 +657,17 @@
       // Apareceu o link da publicação nova: está publicada.
       const link = newLink();
       if (link) return { status: "confirmed", reason: "Publicado (o Facebook mostrou o link da publicação).", stop: false, postUrl: link };
+      // O aviso «Partilhado no teu grupo · Ver publicação»: está publicada; abre-a para guardar o link.
+      const view = newView();
+      if (view) {
+        const viewed = await openView(view);
+        return {
+          status: "confirmed",
+          reason: viewed ? "Publicado (abri «Ver publicação» e guardei o link)." : "Publicado (o Facebook mostrou «Ver publicação»).",
+          stop: false,
+          ...(viewed ? { postUrl: viewed } : {}),
+        };
+      }
       if (closedAt && Date.now() - closedAt > 6000)
         return withLink({
           status: "confirmed",
@@ -611,30 +748,6 @@
     return { key: k, name, url: `https://www.facebook.com/groups/${k}/`, privacy, info, state: articleButton(art).state };
   }
 
-  /** Lê os resultados da pesquisa de grupos, descendo até `max` resultados ou ao fim. */
-  async function scanSearch(max) {
-    if (loggedOut()) return { error: "O Facebook pediu para iniciar sessão. Inicie sessão e tente de novo." };
-    if (needsCheck()) return { error: "O Facebook pediu uma verificação. Conclua-a na janela do Facebook e tente de novo." };
-    const ready = await waitFor(() => articles().length || NO_RESULTS.test(bodyText()), 20000);
-    if (!ready || !articles().length) return { groups: [] };
-    const limit = Math.max(1, Math.min(200, Number(max) || 30));
-    const found = new Map();
-    let stable = 0;
-    for (let round = 0; round < 40 && found.size < limit; round++) {
-      const before = found.size;
-      for (const art of articles()) {
-        const g = readArticle(art);
-        if (g && !found.has(g.key)) found.set(g.key, g);
-      }
-      const last = articles().pop();
-      if (last) last.scrollIntoView({ block: "end" });
-      await sleep(stable ? 2000 : 1200);
-      if (found.size === before) stable++;
-      else stable = 0;
-      if (stable >= 4) break;
-    }
-    return { groups: [...found.values()].slice(0, limit) };
-  }
 
   function closeDialog(d) {
     const btn = [...d.querySelectorAll('[role="button"],button')].find((b) =>
@@ -644,31 +757,12 @@
     else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   }
 
-  /** Carrega em «Aderir» no resultado do grupo `wantedKey` e diz o que aconteceu. */
-  async function joinFromSearch(wantedKey) {
-    const wanted = String(wantedKey || "").toLowerCase();
-    if (loggedOut()) return { status: "limited", reason: "O Facebook pediu para iniciar sessão.", stop: true };
-    if (needsCheck()) return { status: "limited", reason: "O Facebook pediu uma verificação. Conclua-a e tente mais tarde.", stop: true };
-    await waitFor(() => articles().length || NO_RESULTS.test(bodyText()), 20000);
-    let art = null;
-    for (let round = 0; round < 15 && !art; round++) {
-      art = articles().find((a) => groupKeyOfArticle(a) === wanted) || null;
-      if (art) break;
-      const last = articles().pop();
-      if (!last) break;
-      last.scrollIntoView({ block: "end" });
-      await sleep(1500);
-    }
-    if (!art) return { status: "failed", reason: "O grupo já não aparece na pesquisa do Facebook.", stop: false };
 
-    const btn = articleButton(art);
-    if (btn.state === "member") return { status: "member", reason: "Já era membro deste grupo.", stop: false };
-    if (btn.state === "pending") return { status: "member", reason: "O pedido de adesão já estava feito.", stop: false };
-    if (!btn.el) return { status: "failed", reason: "Não encontrei o botão Aderir neste grupo.", stop: false };
-
+  /** Carrega no «Aderir» de um resultado e espera pelo que o Facebook responde. */
+  async function joinArticle(art, joinBtn) {
     const oldDialogs = new Set(dialogs());
     const limitBefore = count(JOIN_LIMIT, bodyText());
-    click(btn.el);
+    click(joinBtn);
 
     let questionsDialog = null;
     const end = Date.now() + 15000;
@@ -709,5 +803,47 @@
     return { status: "failed", reason: "Carreguei em Aderir, mas não vi o resultado. Veja o grupo no Facebook.", stop: false };
   }
 
-  window.__cmPartilhas = { scanGroups, shareToGroup, scanSearch, joinFromSearch };
+  /**
+   * Na página de pesquisa de grupos: carrega em «Aderir», um a um e pela ordem
+   * da página, nos primeiros `max` grupos que ainda dão para aderir. Salta os
+   * que a conta já conhece (`skipKeys` = ids dos grupos, `skipNames` = nomes).
+   */
+  async function joinFirst(max, skipKeys, skipNames) {
+    if (loggedOut()) return { error: "O Facebook pediu para iniciar sessão. Inicie sessão e tente de novo." };
+    if (needsCheck()) return { error: "O Facebook pediu uma verificação. Conclua-a na janela do Facebook e tente de novo." };
+    const limit = Math.max(1, Math.min(50, Number(max) || 5));
+    const nameKey = (n) => norm(String(n || "")).replace(/[^a-z0-9]+/g, " ").trim();
+    const keys = new Set((Array.isArray(skipKeys) ? skipKeys : []).map((k) => String(k).toLowerCase()));
+    const names = new Set((Array.isArray(skipNames) ? skipNames : []).map(nameKey).filter(Boolean));
+    await waitFor(() => articles().length || NO_RESULTS.test(bodyText()), 20000);
+    const seen = new Set();
+    const results = [];
+    let idle = 0;
+    for (let round = 0; round < 60 && results.length < limit && idle < 4; round++) {
+      let progressed = false;
+      for (const art of articles()) {
+        if (results.length >= limit) break;
+        if (seen.has(art)) continue;
+        seen.add(art);
+        progressed = true;
+        const g = readArticle(art);
+        if (!g || g.state !== "join" || keys.has(g.key) || names.has(nameKey(g.name))) continue;
+        const btn = articleButton(art);
+        if (!btn.el) continue;
+        if (results.length) await sleep(3000 + Math.random() * 3000); // um pequeno intervalo entre grupos
+        const r = await joinArticle(art, btn.el);
+        results.push({ key: g.key, name: g.name, url: g.url, status: r.status, reason: r.reason });
+        if (r.stop) return { results, stop: true, reason: r.reason };
+      }
+      if (results.length >= limit) break;
+      idle = progressed ? 0 : idle + 1;
+      const last = articles().pop();
+      if (!last) break;
+      last.scrollIntoView({ block: "end" });
+      await sleep(1500);
+    }
+    return { results, stop: false };
+  }
+
+  window.__cmPartilhas = { shareToGroup, readPicker, joinFirst, searchQueries };
 })();

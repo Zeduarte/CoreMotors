@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import type { Database } from "./database.types";
 import { PROFILE_PROBLEM_PARAM, PROFILE_PROBLEM_VALUE } from "@/lib/login-problem";
+import { sessionUserId } from "./session-user";
 
 /**
  * Middleware de sessão: refresca o token do Supabase em cada request e protege
@@ -31,10 +32,11 @@ export async function updateSession(request: NextRequest) {
     },
   );
 
-  // IMPORTANTE: não colocar código entre createServerClient e getUser().
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // IMPORTANTE: não colocar código entre createServerClient e a leitura da
+  // sessão (é ela que refresca o token). `sessionUserId` valida o token aqui
+  // mesmo (chaves ES256), sem ir ao servidor de autenticação em cada pedido.
+  const { id } = await sessionUserId(supabase.auth);
+  const user = id ? { id } : null;
 
   const { pathname } = request.nextUrl;
   const isAdmin = pathname.startsWith("/admin");

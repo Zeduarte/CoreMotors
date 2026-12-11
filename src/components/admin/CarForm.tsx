@@ -25,6 +25,8 @@ import {
 } from "@/lib/schemas";
 import { CAR_STATUS_LABEL } from "./StatusBadge";
 import { createCar, updateCar } from "@/lib/actions/cars";
+import { VehicleDeadlines } from "@/components/admin/VehicleDeadlines";
+import { DEFAULT_IUC_2027_MONTH, type Iuc2027Month } from "@/lib/vehicle-deadlines";
 import { Combobox } from "@/components/ui/Combobox";
 import {
   CAR_BRANDS,
@@ -61,7 +63,10 @@ export function CarForm({
   badgeOptions = [],
   allowedTypes = VEHICLE_TYPES,
   isAdmin = false,
+  iuc2027Month = DEFAULT_IUC_2027_MONTH,
 }: {
+  /** Mês do IUC em 2027 (Integrações), para preencher a data sozinho. */
+  iuc2027Month?: Iuc2027Month;
   /** Tipos de viatura que o utilizador pode gerir (Utilizadores). */
   allowedTypes?: readonly VehicleType[];
   /** Só o administrador pode tirar uma viatura de «Vendida» (car-status.ts). */
@@ -132,6 +137,8 @@ export function CarForm({
       service_book: false,
       warranty_months: undefined,
       last_inspection: "",
+      next_inspection: "",
+      iuc_due: "",
       channels: [],
       ...defaults,
     },
@@ -275,8 +282,26 @@ export function CarForm({
     setValue("extras", next);
   }
 
+  // As datas que estão na base de dados (as ações «pago» e «feita» gravam logo).
+  const [savedDeadlines, setSavedDeadlines] = useState({
+    next_inspection: defaults?.next_inspection ?? "",
+    iuc_due: defaults?.iuc_due ?? "",
+  });
+
   async function onSubmit(values: CarFormValues) {
     if (defaults?.status === "sold" && values.status !== "sold" && !window.confirm(UNSELL_CONFIRM)) return;
+    // Viatura nova: as datas pedem-se, mas quem não as sabe continua. As motas
+    // não têm inspeção periódica.
+    if (!carId) {
+      const missing = [
+        values.vehicle_type === "car" && !values.next_inspection ? "da próxima inspeção" : "",
+        !values.iuc_due ? "limite do IUC" : "",
+      ].filter(Boolean);
+      if (missing.length && !window.confirm(`Falta a data ${missing.join(" e a data ")}. Guardar sem datas? Pode preenchê-las depois.`)) {
+        document.getElementById("sec-prazos")?.scrollIntoView({ behavior: "smooth" });
+        return;
+      }
+    }
     const payload = { ...values, extras, channels, olx_attributes: olxValues, badges };
     const res = carId
       ? await updateCar(carId, payload)
@@ -287,6 +312,7 @@ export function CarForm({
       return;
     }
     if (carId) {
+      setSavedDeadlines({ next_inspection: values.next_inspection ?? "", iuc_due: values.iuc_due ?? "" });
       toast.success("Alterações guardadas.");
       router.refresh();
     } else {
@@ -479,8 +505,28 @@ export function CarForm({
         </Grid>
       </Section>
 
+      {/* Prazos: só da equipa */}
+      <Section n={2} id="sec-prazos" title="Inspeção e IUC (privado)" subtitle="Para receber os avisos a tempo. Se não souber as datas, deixe em branco.">
+        <VehicleDeadlines
+          carId={carId}
+          motorcycle={vehicleType === "motorcycle"}
+          values={{ next_inspection: watched.next_inspection ?? "", iuc_due: watched.iuc_due ?? "" }}
+          saved={savedDeadlines}
+          month2027={iuc2027Month}
+          onChange={(patch) => {
+            for (const [k, v] of Object.entries(patch))
+              setValue(k as "next_inspection" | "iuc_due", v, { shouldDirty: true, shouldValidate: true });
+          }}
+          onSaved={({ last_inspection, ...dates }) => {
+            for (const [k, v] of Object.entries(dates)) setValue(k as "next_inspection" | "iuc_due", v);
+            if (last_inspection) setValue("last_inspection", last_inspection);
+            setSavedDeadlines((s) => ({ ...s, ...dates }));
+          }}
+        />
+      </Section>
+
       {/* Mecânica */}
-      <Section n={2} id="sec-caracteristicas" title="Características" subtitle="Os mesmos campos que o OLX pede para esta categoria.">
+      <Section n={3} id="sec-caracteristicas" title="Características" subtitle="Os mesmos campos que o OLX pede para esta categoria.">
         <Grid>
           <Field label="Quilómetros" error={errors.mileage?.message} required>
             <input
@@ -573,7 +619,7 @@ export function CarForm({
       </Section>
 
       {/* Comercial */}
-      <Section n={3} id="sec-preco" title="Preço e estado">
+      <Section n={4} id="sec-preco" title="Preço e estado">
         <Grid>
           <Field label="Preço (€)" error={errors.price?.message}>
             <input
@@ -651,7 +697,7 @@ export function CarForm({
       </Section>
 
       {/* Transparência & badges */}
-      <Section n={4} id="sec-historico" title="Histórico e garantias" subtitle="Dá confiança a quem compra: donos, garantia, inspeção.">
+      <Section n={5} id="sec-historico" title="Histórico e garantias" subtitle="Dá confiança a quem compra: donos, garantia, inspeção.">
         <Grid>
           <Field label="Preço anterior (€) — mostra «Baixa de preço»">
             <input
@@ -721,7 +767,7 @@ export function CarForm({
       </Section>
 
       {/* Conteúdo */}
-      <Section n={5} id="sec-descricao" title="Descrição e equipamento" subtitle="Um bom texto e o equipamento certo vendem a viatura.">
+      <Section n={6} id="sec-descricao" title="Descrição e equipamento" subtitle="Um bom texto e o equipamento certo vendem a viatura.">
         <div className="space-y-4">
           <Field label="Slogan (frase curta)" error={errors.tagline?.message}>
             <input
@@ -817,7 +863,7 @@ export function CarForm({
       </Section>
 
       {/* Exportação multi-canal */}
-      <Section n={6} id="sec-publicacao" title="Publicação" subtitle="Onde anunciar esta viatura, além do site.">
+      <Section n={7} id="sec-publicacao" title="Publicação" subtitle="Onde anunciar esta viatura, além do site.">
         <p className="mb-4 text-xs text-paper/50">
           Marque onde quer anunciar esta viatura. O anúncio no OLX é criado e
           mantido atualizado sozinho (Plataformas de anúncios). Os outros portais
@@ -853,7 +899,7 @@ export function CarForm({
       </Section>
 
       {/* Telemóvel e tablet: barra fixa em baixo, com o progresso. */}
-      <div className="sticky bottom-0 md:bottom-[4.75rem] -mx-2 flex items-center justify-between gap-3 border-t border-white/10 bg-ink/90 px-2 py-4 backdrop-blur lg:hidden">
+      <div className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] md:bottom-[4.75rem] -mx-2 flex items-center justify-between gap-3 border-t border-white/10 bg-ink/90 px-2 py-4 backdrop-blur lg:hidden">
         <span className="text-xs text-paper/60">
           {progress.done}/{progress.items.length} · {progress.percent}%
         </span>
