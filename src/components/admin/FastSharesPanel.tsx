@@ -16,6 +16,7 @@ import {
   profileOf,
   profileWithFb,
   removeProfile,
+  updateProfile,
   scopeToProfile,
   adStats,
   archiveRun,
@@ -52,6 +53,23 @@ import {
   type FastVehicleType,
 } from "@/lib/fb-fast";
 import { isFacebookUrl, isOlderVersion } from "@/lib/fb-shares";
+import { createBrowserClient } from "@supabase/ssr";
+import {
+  EMPTY_ROWS,
+  activeWorker,
+  applyOps,
+  claimAccount,
+  claimSchedule,
+  diffRows,
+  loadRows,
+  prepareImport,
+  releaseAccount,
+  rowsFromState,
+  stateFromRows,
+  type FastPrefs,
+  type FastRows,
+  type FastWorker,
+} from "@/lib/fb-fast-db";
 import {
   JOIN_RECOMMENDED_GAP_SECONDS,
   JOIN_RECOMMENDED_PER_DAY,
@@ -110,6 +128,9 @@ type Job = {
 
 type View = "anuncios" | "grupos" | "horarios";
 
+/** De quanto em quanto tempo o painel vê o que os outros perfis do Chrome fizeram. */
+const POLL_MS = 8000;
+
 /** Pausa entre grupos ao partilhar (segundos): o Facebook trava quem publica depressa demais. */
 const SHARE_GAP_SECONDS = 10;
 
@@ -160,6 +181,14 @@ const JOIN_CLASS: Record<FastJoin["status"], string> = {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** O cliente Supabase do browser, sem os tipos gerados (as tabelas fb_fast_* são novas). */
+function createSupabase() {
+  return createBrowserClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+  );
+}
+
 function newId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto)
     return crypto.randomUUID();
@@ -196,23 +225,244 @@ export function FastSharesPanel({
   const stopRef = useRef(false);
   const autoDone = useRef(false);
 
-  useEffect(() => {
+  // ---- Servidor: carregar, gravar as diferenças, ver o que os outros Chromes fazem ----
+  const sb = useMemo(() => createSupabase(), []);
+  const prefsKey = `cm-fast-prefs:${userId}`;
+  const workerKey = `cm-fast-worker:${userId}`;
+  /** O que está no servidor (pelo que este browser sabe): as alterações gravam-se em relação a isto. */
+  const syncedRef = useRef<FastRows | null>(null);
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingRef = useRef(0);
+  const [dbError, setDbError] = useState<string | null>(null);
+  const [workers, setWorkers] = useState<Record<string, FastWorker | null>>({});
+  /** Este perfil do Chrome trabalha só para uma conta ("" = qualquer uma, trocando de conta). */
+  const [worksFor, setWorksFor] = useState("");
+  const chromeId = useMemo(() => {
+    if (typeof window === "undefined") return "";
     try {
-      setState(parseFastState(window.localStorage.getItem(storageKey)));
+      let id = window.localStorage.getItem("cm-fast-chrome");
+      if (!id) {
+        id = newId();
+        window.localStorage.setItem("cm-fast-chrome", id);
+      }
+      return id;
     } catch {
-      setState(EMPTY_FAST_STATE);
+      return newId();
     }
-    setLoaded(true);
-  }, [storageKey]);
+  }, []);
+
+  const readPrefs = useCallback((): FastPrefs => {
+    try {
+      const p = JSON.parse(window.localStorage.getItem(prefsKey) || "{}");
+      return {
+        selectedProfileId:
+          typeof p.selectedProfileId === "string" ? p.selectedProfileId : null,
+        selectedAdId:
+          typeof p.selectedAdId === "string" ? p.selectedAdId : null,
+        lastFbUserId:
+          typeof p.lastFbUserId === "string" ? p.lastFbUserId : null,
+      };
+    } catch {
+      return {
+        selectedProfileId: null,
+        selectedAdId: null,
+        lastFbUserId: null,
+      };
+    }
+  }, [prefsKey]);
+
+  /** Lê tudo do servidor e põe no ecrã (o servidor passa a ser a referência). */
+  const reload = useCallback(
+    async (prefs?: FastPrefs) => {
+      const { rows, workers: w } = await loadRows(sb);
+      const cur = stateRef.current;
+      const next = stateFromRows(
+        rows,
+        prefs ?? {
+          selectedProfileId: cur.selectedProfileId,
+          selectedAdId: cur.selectedAdId,
+          lastFbUserId: cur.lastFbUserId,
+        },
+      );
+      syncedRef.current = rowsFromState(next);
+      setWorkers(w);
+      setState(next);
+      return next;
+    },
+    [sb],
+  );
 
   useEffect(() => {
-    if (!loaded) return;
+    let alive = true;
+    (async () => {
+      try {
+        setWorksFor(window.localStorage.getItem(workerKey) ?? "");
+        let next = await reload(readPrefs());
+        // Primeira vez no servidor: traz o que estava guardado neste browser.
+        const legacy = window.localStorage.getItem(storageKey);
+        if (!next.profiles.length && legacy) {
+          const old = prepareImport(parseFastState(legacy), newId);
+          if (old.profiles.length) {
+            await applyOps(sb, diffRows(EMPTY_ROWS, rowsFromState(old)));
+            next = await reload({
+              selectedProfileId: old.selectedProfileId,
+              selectedAdId: old.selectedAdId,
+              lastFbUserId: old.lastFbUserId,
+            });
+            toast.success(
+              `Os dados do Fast deste browser passaram para o servidor (${old.profiles.length} conta${old.profiles.length === 1 ? "" : "s"}, ${old.ads.length} anúncio${old.ads.length === 1 ? "" : "s"}).`,
+            );
+          }
+          window.localStorage.setItem(`${storageKey}:importado`, legacy);
+          window.localStorage.removeItem(storageKey);
+        }
+      } catch (e) {
+        if (alive)
+          setDbError(
+            e instanceof Error
+              ? e.message
+              : "Não consegui ler os dados do Fast.",
+          );
+      } finally {
+        if (alive) setLoaded(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [reload, readPrefs, sb, storageKey, workerKey]);
+
+  // Cada alteração no ecrã grava só o que mudou (por ordem).
+  useEffect(() => {
+    if (!loaded || !syncedRef.current) return;
+    const next = rowsFromState(state);
+    const ops = diffRows(syncedRef.current, next);
+    syncedRef.current = next;
     try {
-      window.localStorage.setItem(storageKey, JSON.stringify(state));
+      window.localStorage.setItem(
+        prefsKey,
+        JSON.stringify({
+          selectedProfileId: state.selectedProfileId,
+          selectedAdId: state.selectedAdId,
+          lastFbUserId: state.lastFbUserId,
+        }),
+      );
     } catch {
-      // Sem espaço ou modo privado: continua só em memória.
+      // sem espaço: as preferências ficam só em memória
     }
-  }, [state, loaded, storageKey]);
+    if (!ops.length) return;
+    pendingRef.current++;
+    queueRef.current = queueRef.current
+      .then(() => applyOps(sb, ops))
+      .catch((e) => {
+        toast.error(
+          e instanceof Error ? e.message : "Não consegui gravar no servidor.",
+        );
+        // Volta a ler, para o ecrã não mostrar o que não ficou gravado.
+        return reload().then(
+          () => undefined,
+          () => undefined,
+        );
+      })
+      .finally(() => {
+        pendingRef.current--;
+      });
+  }, [state, loaded, sb, prefsKey, reload]);
+
+  // O que os outros perfis do Chrome fizeram (partilhas, grupos, quem está a trabalhar).
+  useEffect(() => {
+    if (!loaded || dbError) return;
+    const timer = window.setInterval(async () => {
+      if (document.hidden || pendingRef.current > 0) return;
+      const before = stateRef.current;
+      try {
+        await queueRef.current;
+        const { rows, workers: w } = await loadRows(sb);
+        setWorkers(w);
+        if (stateRef.current !== before || pendingRef.current > 0) return; // mudou entretanto: fica para a próxima
+        const next = stateFromRows(rows, {
+          selectedProfileId: before.selectedProfileId,
+          selectedAdId: before.selectedAdId,
+          lastFbUserId: before.lastFbUserId,
+        });
+        const nextRows = rowsFromState(next);
+        if (JSON.stringify(nextRows) === JSON.stringify(syncedRef.current))
+          return;
+        syncedRef.current = nextRows;
+        setState(next);
+      } catch {
+        // sem rede: tenta outra vez a seguir
+      }
+    }, POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [loaded, dbError, sb]);
+
+  function setWorker(id: string) {
+    setWorksFor(id);
+    try {
+      if (id) window.localStorage.setItem(workerKey, id);
+      else window.localStorage.removeItem(workerKey);
+    } catch {
+      // só em memória
+    }
+  }
+
+  /** O trabalho em curso neste Chrome (para o sinal de vida da conta). */
+  const jobAccountRef = useRef<string | null>(null);
+  const jobRef = useRef<Job | null>(null);
+  jobRef.current = job;
+
+  /** Reserva a conta para um trabalho neste Chrome; false se outro Chrome a está a usar. */
+  async function claim(profileId: string, title: string): Promise<boolean> {
+    try {
+      const ok = await claimAccount(sb, profileId, chromeId, {
+        title,
+        done: 0,
+        total: 0,
+        detail: null,
+      });
+      if (!ok) {
+        const p = profileOf(stateRef.current, profileId);
+        toast.error(
+          `A conta «${p?.label ?? ""}» está a trabalhar noutro perfil do Chrome. Espere que termine (ou 3 minutos sem sinal dele).`,
+        );
+        return false;
+      }
+      jobAccountRef.current = profileId;
+      return true;
+    } catch (e) {
+      toast.error(
+        e instanceof Error ? e.message : "Não consegui reservar a conta.",
+      );
+      return false;
+    }
+  }
+
+  async function release() {
+    const id = jobAccountRef.current;
+    jobAccountRef.current = null;
+    if (id) await releaseAccount(sb, id, chromeId).catch(() => {});
+  }
+
+  // Sinal de vida enquanto trabalha (também nas pausas longas entre adesões).
+  const jobActive = !!job;
+  useEffect(() => {
+    if (!jobActive) return;
+    const beat = () => {
+      const id = jobAccountRef.current;
+      const j = jobRef.current;
+      if (!id || !j) return;
+      void claimAccount(sb, id, chromeId, {
+        title: j.title,
+        done: j.done,
+        total: j.total,
+        detail: j.detail,
+      }).catch(() => {});
+    };
+    beat();
+    const t = window.setInterval(beat, 30_000);
+    return () => window.clearInterval(t);
+  }, [jobActive, sb, chromeId]);
 
   const checkExtension = useCallback(async () => {
     setExt({ state: "checking" });
@@ -264,7 +514,14 @@ export function FastSharesPanel({
   const ready = canRun(profile);
 
   // Os horários vão para a extensão (é ela que abre a página à hora certa).
-  const scheduleSig = JSON.stringify(schedulesForExtension(state.schedules));
+  // Num perfil do Chrome dedicado a uma conta, só os horários dela.
+  const scheduleSig = JSON.stringify(
+    schedulesForExtension(
+      worksFor
+        ? state.schedules.filter((x) => x.profileId === worksFor)
+        : state.schedules,
+    ),
+  );
   useEffect(() => {
     if (!loaded || ext.state !== "ready") return;
     fastSetSchedules(JSON.parse(scheduleSig)).catch(() => {
@@ -286,6 +543,13 @@ export function FastSharesPanel({
   async function ensureProfile(profileId: string): Promise<string | null> {
     const p = profileOf(stateRef.current, profileId);
     if (!p) return null;
+    if (worksFor && worksFor !== profileId) {
+      const mine = profileOf(stateRef.current, worksFor);
+      toast.error(
+        `Este perfil do Chrome trabalha para «${mine?.label ?? "outra conta"}». Partilhe «${p.label}» no perfil do Chrome dela (ou mude em «Este Chrome trabalha para»).`,
+      );
+      return null;
+    }
     let h;
     try {
       h = await fastHello();
@@ -433,6 +697,21 @@ export function FastSharesPanel({
   ) {
     const target = stateRef.current.ads.find((a) => a.id === adId);
     if (!target || job) return;
+    if (!(await claim(target.profileId, `A partilhar «${target.name}»`)))
+      return;
+    try {
+      await shareAdInner(adId, opts);
+    } finally {
+      await release();
+    }
+  }
+
+  async function shareAdInner(
+    adId: string,
+    opts: { limit?: number; wrap?: boolean },
+  ) {
+    const target = stateRef.current.ads.find((a) => a.id === adId);
+    if (!target) return;
     const fb = await ensureProfile(target.profileId);
     if (!fb) return;
     stopRef.current = false;
@@ -603,10 +882,19 @@ export function FastSharesPanel({
 
   async function runJoins(profileId: string, limit?: number) {
     if (job) return;
+    if (!(await claim(profileId, "A aderir a grupos novos"))) return;
+    try {
+      await runJoinsInner(profileId, limit);
+    } finally {
+      await release();
+    }
+  }
+
+  async function runJoinsInner(profileId: string, limit?: number) {
     const fb = await ensureProfile(profileId);
     if (!fb) return;
-    const s0 = stateRef.current;
-    const keywords = cleanKeywords(s0.joinKeywords);
+    const p0 = profileOf(stateRef.current, profileId);
+    const keywords = cleanKeywords(p0?.joinKeywords ?? "");
     if (!keywords.length) {
       toast.error(
         "Escreva pelo menos uma palavra-chave (ex.: carros usados, motas Porto).",
@@ -615,7 +903,7 @@ export function FastSharesPanel({
       return;
     }
     stopRef.current = false;
-    const max = limit ?? s0.joinMax;
+    const max = limit ?? p0?.joinMax ?? 5;
     let tried = 0;
     let joined = 0;
     const title = "A aderir a grupos novos";
@@ -678,6 +966,7 @@ export function FastSharesPanel({
           tried++;
           if (r.status === "joined" || r.status === "requested") joined++;
           const join: FastJoin = {
+            id: newId(),
             key: g.key,
             name: g.name,
             url: g.url,
@@ -720,27 +1009,57 @@ export function FastSharesPanel({
     const item = stateRef.current.schedules.find((x) => x.id === autoId);
     router.replace("/admin/partilhas/fast");
     if (!item || !item.enabled) return;
-    setState((s) => ({
-      ...s,
-      schedules: s.schedules.map((x) =>
-        x.id === item.id ? { ...x, lastRunAt: new Date().toISOString() } : x,
-      ),
-    }));
-    toast.info(
-      `Horário: ${item.kind === "join" ? "procurar e aderir a grupos" : "partilhar"} (${describeSchedule(item.weekdays, item.at)}, ${item.limit} grupos).`,
-    );
-    setState((s) => ({
-      ...s,
-      selectedProfileId: item.profileId,
-      ...(item.adId ? { selectedAdId: item.adId } : {}),
-    }));
-    if (item.kind === "join") void runJoins(item.profileId, item.limit);
-    else if (item.adId)
-      void shareAd(item.adId, { limit: item.limit, wrap: true });
+    if (worksFor && item.profileId !== worksFor) return;
+    void (async () => {
+      // Vários perfis do Chrome podem ter o mesmo horário: só um o corre.
+      let mine = false;
+      try {
+        mine = await claimSchedule(sb, item.id);
+      } catch (e) {
+        toast.error(
+          e instanceof Error ? e.message : "Não consegui marcar o horário.",
+        );
+        return;
+      }
+      if (!mine) {
+        toast.info("Este horário já correu noutro perfil do Chrome.");
+        return;
+      }
+      const ranAt = new Date().toISOString();
+      setState((s) => ({
+        ...s,
+        selectedProfileId: item.profileId,
+        ...(item.adId ? { selectedAdId: item.adId } : {}),
+        schedules: s.schedules.map((x) =>
+          x.id === item.id ? { ...x, lastRunAt: ranAt } : x,
+        ),
+      }));
+      toast.info(
+        `Horário: ${item.kind === "join" ? "procurar e aderir a grupos" : "partilhar"} (${describeSchedule(item.weekdays, item.at)}, ${item.limit} grupos).`,
+      );
+      if (item.kind === "join") await runJoins(item.profileId, item.limit);
+      else if (item.adId)
+        await shareAd(item.adId, { limit: item.limit, wrap: true });
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoId, loaded, ext.state]);
 
   if (!loaded) return <p className="text-sm text-paper/50">A carregar…</p>;
+  if (dbError)
+    return (
+      <section className="card mx-auto max-w-2xl space-y-3 p-6">
+        <h2 className="text-lg font-semibold text-paper">
+          O Fast não consegue ler os dados
+        </h2>
+        <p className="text-sm text-paper/60">{dbError}</p>
+        <p className="text-xs text-paper/45">
+          O Fast guarda as contas, os anúncios, os grupos e o histórico no
+          Supabase (migração 0060), para vários perfis do Chrome trabalharem ao
+          mesmo tempo. Os dados que estavam neste browser continuam guardados e
+          passam para o servidor da primeira vez que a página abrir sem erro.
+        </p>
+      </section>
+    );
 
   const busy = !!job;
   function selectProfile(id: string) {
@@ -826,6 +1145,10 @@ export function FastSharesPanel({
         state={state}
         ext={ext}
         busy={busy}
+        workers={workers}
+        chromeId={chromeId}
+        worksFor={worksFor}
+        onWorksFor={setWorker}
         onSelect={selectProfile}
         onAdd={() => setAccountEdit("new")}
         onEdit={(id) => setAccountEdit(id)}
@@ -888,9 +1211,15 @@ export function FastSharesPanel({
               );
               return;
             }
-            if (await ensureProfile(profile.id)) void refreshGroups(a.url);
+            if (!(await claim(profile.id, "A ler a lista de grupos"))) return;
+            try {
+              if (await ensureProfile(profile.id)) await refreshGroups(a.url);
+            } finally {
+              await release();
+            }
           }}
           onJoin={() => void runJoins(profile.id)}
+          fbProfile={profile.id}
         />
       )}
       {view === "horarios" && (
@@ -915,6 +1244,10 @@ function AccountsBar({
   state,
   ext,
   busy,
+  workers,
+  chromeId,
+  worksFor,
+  onWorksFor,
   onSelect,
   onAdd,
   onEdit,
@@ -922,6 +1255,10 @@ function AccountsBar({
   state: FastState;
   ext: ExtState;
   busy: boolean;
+  workers: Record<string, FastWorker | null>;
+  chromeId: string;
+  worksFor: string;
+  onWorksFor: (id: string) => void;
   onSelect: (id: string) => void;
   onAdd: () => void;
   onEdit: (id: string) => void;
@@ -929,22 +1266,49 @@ function AccountsBar({
   const live = ext.state === "ready" ? ext.fbUserId : null;
   return (
     <section aria-label="Contas do Facebook" className="space-y-2">
-      <p className="text-xs uppercase tracking-wide text-paper/40">
-        Conta do Facebook
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs uppercase tracking-wide text-paper/40">
+          Conta do Facebook
+        </p>
+        <label
+          className="flex items-center gap-2 text-xs text-paper/55"
+          title="Com vários perfis do Chrome, cada um trabalha numa conta: os horários dessa conta correm nele, e as partilhas das outras contas ficam para os perfis delas."
+        >
+          Este Chrome trabalha para
+          <select
+            className="field h-8 !w-auto py-0 text-xs"
+            value={worksFor}
+            disabled={busy}
+            onChange={(e) => onWorksFor(e.target.value)}
+          >
+            <option value="">Todas as contas (troca de conta)</option>
+            {state.profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
       <div className="-mx-1 flex flex-wrap gap-2 px-1">
         {state.profiles.map((p) => {
           const active = p.id === state.selectedProfileId;
           const isLive = !!p.fbUserId && p.fbUserId === live;
           const hasLogin = ext.state === "ready" && ext.logins.includes(p.id);
           const ads = state.ads.filter((a) => a.profileId === p.id).length;
-          const status = isLive
-            ? "aberta neste Chrome"
-            : hasLogin
-              ? "login guardado"
-              : p.fbUserId
-                ? "sem login guardado"
-                : "ainda não entrou";
+          const w = activeWorker(workers[p.id]);
+          const here = w?.chrome === chromeId;
+          const status = w
+            ? `${here ? "a trabalhar aqui" : "a trabalhar noutro Chrome"}${w.total ? ` · ${w.done ?? 0}/${w.total}` : ""}`
+            : worksFor === p.id
+              ? "este Chrome"
+              : isLive
+                ? "aberta neste Chrome"
+                : hasLogin
+                  ? "login guardado"
+                  : p.fbUserId
+                    ? "sem login guardado"
+                    : "ainda não entrou";
           return (
             <div
               key={p.id}
@@ -962,7 +1326,7 @@ function AccountsBar({
                 className="flex items-center gap-2.5 px-3.5 py-2 text-left disabled:opacity-50"
               >
                 <span
-                  className={`h-2 w-2 shrink-0 rounded-full ${isLive ? "bg-emerald-400" : hasLogin ? "bg-sky-400" : "bg-paper/25"}`}
+                  className={`h-2 w-2 shrink-0 rounded-full ${w ? "animate-pulse bg-accent" : isLive ? "bg-emerald-400" : hasLogin ? "bg-sky-400" : "bg-paper/25"}`}
                   aria-hidden
                 />
                 <span className="min-w-0">
@@ -1074,6 +1438,8 @@ function AccountDialog({
         fbName: fbName.trim().slice(0, 100),
         fbUserId: null,
         createdAt: new Date().toISOString(),
+        joinKeywords: "",
+        joinMax: 5,
       };
       return {
         ...s,
@@ -1514,15 +1880,20 @@ function AdTab({
   function remove() {
     if (busy) return;
     if (
-      !window.confirm(`Apagar o anúncio «${ad.name}»? O histórico dele fica.`)
+      !window.confirm(
+        `Apagar o anúncio «${ad.name}», as execuções e os horários dele? Não dá para desfazer.`,
+      )
     )
       return;
     setState((s) => {
-      const archived = archiveRun(s, ad.id, new Date());
+      const runs = { ...s.runs };
+      delete runs[ad.id];
       const ads = s.ads.filter((a) => a.id !== ad.id);
       return {
-        ...archived,
+        ...s,
         ads,
+        runs,
+        history: s.history.filter((r) => r.adId !== ad.id),
         selectedAdId: ads.find((a) => a.profileId === ad.profileId)?.id ?? null,
         schedules: s.schedules.filter((x) => x.adId !== ad.id),
       };
@@ -1803,7 +2174,9 @@ function GroupsView({
   ready,
   onRefresh,
   onJoin,
+  fbProfile,
 }: {
+  fbProfile: string;
   state: FastState;
   setState: SetState;
   account: FastAccount;
@@ -2033,7 +2406,10 @@ function GroupsView({
             value={state.joinKeywords}
             disabled={busy}
             onChange={(e) =>
-              setState((s) => ({ ...s, joinKeywords: e.target.value }))
+              fbProfile &&
+              setState((s) =>
+                updateProfile(s, fbProfile, { joinKeywords: e.target.value }),
+              )
             }
             placeholder="carros usados, stand automóveis, motas Porto"
           />
@@ -2048,13 +2424,15 @@ function GroupsView({
             value={state.joinMax}
             disabled={busy}
             onChange={(e) =>
-              setState((s) => ({
-                ...s,
-                joinMax: Math.max(
-                  1,
-                  Math.min(50, Math.floor(Number(e.target.value) || 1)),
-                ),
-              }))
+              fbProfile &&
+              setState((s) =>
+                updateProfile(s, fbProfile, {
+                  joinMax: Math.max(
+                    1,
+                    Math.min(50, Math.floor(Number(e.target.value) || 1)),
+                  ),
+                }),
+              )
             }
           />
           grupos de cada vez

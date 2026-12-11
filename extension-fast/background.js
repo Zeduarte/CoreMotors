@@ -151,28 +151,43 @@ async function openWork(url) {
       work = null;
     }
   }
-  const win = await chrome.windows.create({ url, focused: true, width: 1280, height: 900 });
+  // Abre onde ficou a última (ex.: no segundo ecrã), sem roubar o foco.
+  const { workBounds } = await chrome.storage.local.get("workBounds");
+  const b = workBounds && typeof workBounds === "object" ? workBounds : {};
+  const win = await chrome.windows.create({
+    url,
+    focused: false,
+    width: Number.isFinite(b.width) ? b.width : 1280,
+    height: Number.isFinite(b.height) ? b.height : 900,
+    ...(Number.isFinite(b.left) && Number.isFinite(b.top) ? { left: b.left, top: b.top } : {}),
+  });
   work = { tabId: win.tabs[0].id, windowId: win.id };
   await waitComplete(work.tabId, { checkNow: true });
   return work.tabId;
 }
 
 /**
- * Põe a janela do Facebook à frente. Uma janela tapada ou minimizada é
- * abrandada pelo Chrome (temporizadores e pesquisa do Facebook muito
- * lentos), e a partilha ou a leitura dos grupos falham a meio.
+ * Garante que a janela do Facebook não está minimizada: uma janela minimizada
+ * é abrandada pelo Chrome e a partilha falha a meio. Não lhe dá o foco: pode
+ * estar a trabalhar no segundo ecrã enquanto se usa o primeiro (tem só de
+ * ficar visível, não tapada por outra janela).
  */
 async function bringToFront() {
   if (!work) return;
   try {
     const win = await chrome.windows.get(work.windowId);
     if (win.state === "minimized") await chrome.windows.update(work.windowId, { state: "normal" });
-    await chrome.windows.update(work.windowId, { focused: true });
     await chrome.tabs.update(work.tabId, { active: true });
   } catch {
     // A janela foi fechada: openWork cria outra.
   }
 }
+
+// Lembra onde está a janela de trabalho (para a próxima abrir no mesmo sítio).
+chrome.windows.onBoundsChanged?.addListener((win) => {
+  if (!work || win.id !== work.windowId || win.state !== "normal") return;
+  chrome.storage.local.set({ workBounds: { left: win.left, top: win.top, width: win.width, height: win.height } });
+});
 
 chrome.tabs.onRemoved.addListener((id) => {
   if (work && work.tabId === id) work = null;
@@ -643,7 +658,8 @@ async function passwordLogin(login, names) {
     if (id && !BLOCKED_URL.test(url)) return id;
     if (/\/(checkpoint|two_step_verification|two_factor)/i.test(url)) {
       // Código de dois fatores ou confirmação: quem está ao computador completa na janela.
-      if (!askedUser) await bringToFront();
+      // Aqui é preciso alguém: põe a janela à frente (só desta vez).
+      if (!askedUser && work) await chrome.windows.update(work.windowId, { focused: true, state: "normal" }).catch(() => {});
       askedUser = true;
       continue;
     }

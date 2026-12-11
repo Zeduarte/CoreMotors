@@ -339,6 +339,8 @@ export function parsePrice(value: string): number | null {
 // ---------------------------------------------------------------------------
 
 export interface FastJoin {
+  /** O id da linha no servidor. */
+  id?: string;
   key: string;
   name: string;
   url: string;
@@ -555,6 +557,9 @@ export interface FastProfile {
   /** O id da conta do Facebook, conhecido depois da primeira vez que entra. */
   fbUserId: string | null;
   createdAt: string;
+  /** Procurar e aderir: as palavras-chave e quantas adesões de cada vez (de cada conta). */
+  joinKeywords: string;
+  joinMax: number;
 }
 
 export interface FastState {
@@ -766,7 +771,9 @@ function cleanJoin(raw: unknown): FastJoin | null {
     !JOIN_STATUSES.has(r.status)
   )
     return null;
+  const id = str(r.id, 80);
   return {
+    ...(id && /^[0-9a-f-]{36}$/i.test(id) ? { id } : {}),
     key,
     name,
     url,
@@ -786,6 +793,11 @@ const UUID = /^[0-9a-f-]{36}$/i;
 /** O perfil criado para os dados de antes das contas (id fixo: o estado é lido de novo a cada visita). */
 export const DEFAULT_PROFILE_ID = "00000000-0000-4000-8000-000000000001";
 
+function cleanJoinMax(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 1 ? Math.min(50, Math.floor(n)) : 5;
+}
+
 function cleanProfile(raw: unknown): FastProfile | null {
   const r = raw as Record<string, unknown> | null;
   if (!r || typeof r !== "object") return null;
@@ -798,6 +810,8 @@ function cleanProfile(raw: unknown): FastProfile | null {
     fbName: str(r.fbName, 100) ?? "",
     fbUserId: fbId(r.fbUserId),
     createdAt: str(r.createdAt, 40) ?? new Date(0).toISOString(),
+    joinKeywords: str(r.joinKeywords, 500) ?? "",
+    joinMax: cleanJoinMax(r.joinMax),
   };
 }
 
@@ -897,6 +911,8 @@ export function parseFastState(json: string | null): FastState {
       fbName: "",
       fbUserId: lastFbUserId ?? (only.length === 1 ? only[0]! : null),
       createdAt: new Date(0).toISOString(),
+      joinKeywords: str(raw.joinKeywords, 500) ?? "",
+      joinMax: cleanJoinMax(raw.joinMax),
     });
   }
   const profileIds = new Set(profiles.map((p) => p.id));
@@ -1139,6 +1155,8 @@ export function scopeToProfile(
         : (ads[0]?.id ?? null);
   return {
     ...state,
+    joinKeywords: p?.joinKeywords ?? "",
+    joinMax: p?.joinMax ?? 5,
     ads,
     selectedAdId,
     runs: Object.fromEntries(
@@ -1149,5 +1167,19 @@ export function scopeToProfile(
       ? state.joins.filter((j) => j.fbUserId === p.fbUserId)
       : [],
     schedules: p ? state.schedules.filter((x) => x.profileId === p.id) : [],
+  };
+}
+
+/** Muda campos de uma conta. */
+export function updateProfile(
+  state: FastState,
+  profileId: string,
+  patch: Partial<Omit<FastProfile, "id">>,
+): FastState {
+  return {
+    ...state,
+    profiles: state.profiles.map((p) =>
+      p.id === profileId ? { ...p, ...patch } : p,
+    ),
   };
 }
