@@ -141,7 +141,7 @@ export function MediaManager({
         // Upload em PARALELO (rápido), preservando a ordem de seleção —
         // para o Supabase ou para o Cloudflare R2 (o servidor diz qual).
         const uploaded = await uploadMediaFiles(supabase, valid, { scope: "car", carId });
-        if (uploaded.error) toast.error(uploaded.error);
+        if (uploaded.error) toast.error(uploaded.error, { duration: 15000 });
         const results = await Promise.all(
           valid.map(async (file, i) => {
             const path = uploaded.paths[i];

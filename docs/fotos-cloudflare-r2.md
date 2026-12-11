@@ -34,6 +34,11 @@ No bucket → **Settings** → **CORS Policy** → **Add CORS policy**, e cole:
 ]
 ```
 
+Noutro site, ponha os domínios desse site (ex.: `"https://coremotors.pt", "https://www.coremotors.pt"`).
+Se um site mudar de domínio, ou passar a usar um bucket que já servia outro site,
+acrescente os domínios novos a esta lista. Sem eles, as fotos não chegam ao bucket
+e o backoffice avisa «Normalmente falta, no bucket, a regra CORS…».
+
 ## 3. Criar a chave de acesso
 
 1. R2 → **Manage API Tokens** (ou «API» → «Manage API tokens») → **Create API Token**.
