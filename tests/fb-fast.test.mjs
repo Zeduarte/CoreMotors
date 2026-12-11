@@ -153,17 +153,8 @@ test('análise: por anúncio e geral (publicadas, hoje, sucesso, por dia)', () =
   assert.equal(ov.perDay.at(-3).published, 2);
 });
 
-test('aderir: só grupos novos com a palavra-chave (nunca os que já estão na lista da conta)', () => {
+test('aderir: um grupo onde entrou passa para o fim da lista da conta', () => {
   const list = ff.mergePickerGroups([], [{ name: 'Carros usados Porto' }], new Date()).groups;
-  const found = [
-    { key: 'n1', name: 'Carros usados Lisboa', url: 'https://www.facebook.com/groups/n1/', privacy: 'public', info: '', state: 'join' },
-    { key: '999', name: 'CARROS USADOS PORTO', url: 'https://www.facebook.com/groups/999/', privacy: 'public', info: '', state: 'join' },
-    { key: 'n2', name: 'Carros e imóveis', url: 'https://www.facebook.com/groups/n2/', privacy: 'public', info: '', state: 'member' },
-    { key: 'n3', name: 'Carros clássicos', url: 'https://www.facebook.com/groups/n3/', privacy: 'public', info: '', state: 'join' },
-    { key: 'n4', name: 'Bicicletas', url: 'https://www.facebook.com/groups/n4/', privacy: 'public', info: '', state: 'join' },
-  ];
-  const c = ff.fastJoinCandidates(found, 'carros', [{ key: 'n3', status: 'requested' }], list).map((g) => g.key);
-  assert.deepEqual(c, ['n1'], 'o 999 tem o nome de um grupo da lista');
   const after = ff.addJoinedGroup(list, { key: 'n1', name: 'Carros usados Lisboa', url: 'https://www.facebook.com/groups/n1/', status: 'joined' });
   assert.deepEqual(after.map((g) => g.name), ['Carros usados Porto', 'Carros usados Lisboa'], 'vai para o fim');
   assert.equal(ff.addJoinedGroup(list, { key: 'n9', name: 'X', url: 'https://www.facebook.com/groups/n9/', status: 'requested' }).length, 1);
@@ -330,7 +321,10 @@ await test('extensão Fast: só sites autorizados e só links do Facebook', asyn
   assert.equal(r.result.status, 'failed');
   assert.equal(on.windows.length, 0);
   assert.equal((await on.send({ type: 'outro' }, site)).error, 'Pedido desconhecido.');
-  assert.equal((await on.send({ type: 'joinGroup', payload: { query: 'carros', groupKey: '../x' } }, site)).result.status, 'failed');
+  assert.equal((await on.send({ type: 'joinFirst', payload: { query: 'x' } }, site)).ok, false, 'palavra-chave inválida');
+  // Os pedidos do modo antigo já não existem.
+  for (const type of ['joinGroup', 'searchGroups', 'readGroups'])
+    assert.equal((await on.send({ type }, site)).error, 'Pedido desconhecido.');
 });
 
 await test('extensão Fast: guarda os horários e abre a página Fast à hora certa', async () => {
@@ -402,7 +396,7 @@ await test('extensão Fast: mudar de conta repõe a sessão guardada e guarda a 
   assert.deepEqual(ext.store.sessions['111'].map((x) => x.value).sort(), ['111', 'sessaoA']);
 });
 
-test('a ponte Fast usa mensagens próprias (não colide com a extensão Low)', async () => {
+test('a ponte Fast usa mensagens próprias', async () => {
   const fast = await readFile('extension-fast/bridge.js', 'utf8');
   assert.match(fast, /coremotors-fast-page/);
   assert.doesNotMatch(fast, /coremotors-partilhas-page/);

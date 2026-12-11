@@ -17,7 +17,6 @@
 //    enviados para lado nenhum a não ser o formulário de login do Facebook.
 
 const FB = "https://www.facebook.com";
-const GROUPS_URL = "https://www.facebook.com/groups/joins/?nav_source=tab&ordering=viewer_added";
 const VERSION = chrome.runtime.getManifest().version;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -92,11 +91,8 @@ async function handle(msg, sender) {
   job = msg.type;
   try {
     if (msg.type === "switchAccount") return { ok: true, result: await switchAccount(msg.payload || {}) };
-    if (msg.type === "readGroups") return { ok: true, result: await readGroups() };
     if (msg.type === "readPicker") return { ok: true, result: await readPicker(msg.payload || {}) };
     if (msg.type === "share") return { ok: true, result: await share(msg.payload || {}) };
-    if (msg.type === "searchGroups") return { ok: true, result: await searchGroups(msg.payload || {}) };
-    if (msg.type === "joinGroup") return { ok: true, result: await joinGroup(msg.payload || {}) };
     if (msg.type === "joinFirst") return { ok: true, result: await joinFirst(msg.payload || {}) };
     return { ok: false, error: "Pedido desconhecido." };
   } finally {
@@ -221,21 +217,6 @@ async function call(tabId, fn, args = []) {
 // Trabalhos
 // ---------------------------------------------------------------------------
 
-async function readGroups() {
-  const id = await fbUserId();
-  if (!id) throw new Error("Este Chrome não tem sessão no Facebook. Inicie sessão em facebook.com e tente de novo.");
-  const tabId = await openWork(GROUPS_URL);
-  await sleep(2000);
-  await inject(tabId);
-  await bringToFront();
-  const r = await call(tabId, "scanGroups");
-  if (r.error) throw new Error(r.error);
-  if (!r.groups || !r.groups.length)
-    throw new Error("Não encontrei grupos na página do Facebook. Confirme que a lista de grupos abre e tente de novo.");
-  if ((await fbUserId()) !== id) throw new Error("A conta do Facebook mudou durante a leitura. Nada foi gravado.");
-  return { fbUserId: id, groups: r.groups };
-}
-
 /**
  * Abre o anúncio, Partilhar → Grupo, e lê a lista dessa janela pela ordem do
  * Facebook: só os grupos onde esta conta pode partilhar.
@@ -307,39 +288,7 @@ function cleanQuery(value) {
   return q.length >= 2 && q.length <= 80 ? q : null;
 }
 
-async function searchGroups({ query, max }) {
-  const q = cleanQuery(query);
-  if (!q) throw new Error("Palavra-chave inválida.");
-  const id = await fbUserId();
-  if (!id) throw new Error("Este Chrome não tem sessão no Facebook. Inicie sessão em facebook.com e tente de novo.");
-  const tabId = await openWork(searchUrl(q));
-  await sleep(2500);
-  await inject(tabId);
-  await bringToFront();
-  const r = await call(tabId, "scanSearch", [Math.max(1, Math.min(200, Number(max) || 30))]);
-  if (r.error) throw new Error(r.error);
-  return { fbUserId: id, groups: Array.isArray(r.groups) ? r.groups : [] };
-}
-
 const JOIN_STATUSES = new Set(["joined", "requested", "questions", "member", "limited", "failed"]);
-
-async function joinGroup({ query, groupKey }) {
-  const q = cleanQuery(query);
-  if (!q || typeof groupKey !== "string" || !/^[\w.-]{1,220}$/.test(groupKey))
-    return { status: "failed", reason: "Pedido inválido.", stop: false };
-  if (!(await fbUserId())) return { status: "limited", reason: "Este Chrome não tem sessão no Facebook.", stop: true };
-  const tabId = await openWork(searchUrl(q));
-  await sleep(2500);
-  await inject(tabId);
-  await bringToFront();
-  const r = await call(tabId, "joinFromSearch", [groupKey]);
-  if (r.error) return { status: "failed", reason: `Não aderiu: ${r.error}`, stop: false };
-  return {
-    status: JOIN_STATUSES.has(r.status) ? r.status : "failed",
-    reason: String(r.reason || "").slice(0, 1000),
-    stop: !!r.stop,
-  };
-}
 
 /** Abre a pesquisa por `query` e adere, um a um, aos primeiros `max` grupos que dão (saltando os conhecidos). */
 async function joinFirst({ query, max, skipKeys, skipNames }) {

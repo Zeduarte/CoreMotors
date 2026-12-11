@@ -139,7 +139,7 @@
   const LIMIT_REASON =
     "O Facebook limitou temporariamente a frequência de publicações. A fila parou: espere até o Facebook voltar a permitir e verifique este grupo antes de tentar de novo.";
 
-  // ---- Ler a lista de grupos ------------------------------------------------
+  // ---- Nomes dos grupos -----------------------------------------------------
 
   const GENERIC = new Set([
     "groups", "grupos", "view group", "ver grupo", "visitar grupo", "see more", "ver mais", "choose a group",
@@ -156,56 +156,6 @@
     return line;
   }
 
-  async function scanGroups() {
-    if (loggedOut()) return { error: "O Facebook pediu para iniciar sessão. Inicie sessão e tente de novo." };
-    if (needsCheck()) return { error: "O Facebook pediu uma verificação. Conclua-a na janela do Facebook e tente de novo." };
-    await waitFor(() => document.querySelector('[role="main"] a[href*="/groups/"]'), 20000);
-
-    const found = new Map();
-    let stable = 0;
-    let lastHeight = 0;
-    for (let round = 0; round < 150; round++) {
-      const before = found.size;
-      const main = document.querySelector('[role="main"]') || document.body;
-      for (const a of main.querySelectorAll('a[href*="/groups/"]')) {
-        if (!isVisible(a)) continue;
-        let u;
-        try {
-          u = new URL(a.href);
-        } catch {
-          continue;
-        }
-        const parts = u.pathname.split("/").filter(Boolean);
-        if (parts[0] !== "groups" || parts.length !== 2) continue;
-        if (["joins", "discover", "create", "feed"].includes(parts[1])) continue;
-        if (found.has(parts[1])) continue;
-        const name = cleanGroupName(a.getAttribute("aria-label") || a.innerText || a.textContent);
-        if (name) found.set(parts[1], { key: parts[1], name, url: `https://www.facebook.com/groups/${parts[1]}/` });
-      }
-
-      // Desce na lista (o Facebook vai carregando mais grupos ao fazer scroll).
-      const scroller = (() => {
-        const all = [document.scrollingElement, ...main.querySelectorAll("*")].filter(Boolean);
-        const candidates = all.filter((el) => {
-          const pageScroller = el === document.scrollingElement;
-          const oy = getComputedStyle(el).overflowY;
-          return el.scrollHeight > el.clientHeight + 80 && el.clientHeight > 100 && (pageScroller || oy === "auto" || oy === "scroll");
-        });
-        candidates.sort((x, y) => y.querySelectorAll('a[href*="/groups/"]').length - x.querySelectorAll('a[href*="/groups/"]').length);
-        return candidates[0] || document.scrollingElement;
-      })();
-      const top = scroller.scrollTop;
-      scroller.scrollTop = Math.min(top + Math.max(400, scroller.clientHeight * 0.85), scroller.scrollHeight);
-      await sleep(stable ? 1500 : 800); // sem novidades: dá mais tempo ao Facebook para carregar
-      const height = scroller.scrollHeight;
-      const moved = scroller.scrollTop > top || height > lastHeight;
-      lastHeight = height;
-      if (found.size === before && !moved) stable++;
-      else stable = 0;
-      if (stable >= 6) break;
-    }
-    return { groups: [...found.values()] };
-  }
 
   // ---- Partilhar num grupo ----------------------------------------------------
 
@@ -798,30 +748,6 @@
     return { key: k, name, url: `https://www.facebook.com/groups/${k}/`, privacy, info, state: articleButton(art).state };
   }
 
-  /** Lê os resultados da pesquisa de grupos, descendo até `max` resultados ou ao fim. */
-  async function scanSearch(max) {
-    if (loggedOut()) return { error: "O Facebook pediu para iniciar sessão. Inicie sessão e tente de novo." };
-    if (needsCheck()) return { error: "O Facebook pediu uma verificação. Conclua-a na janela do Facebook e tente de novo." };
-    const ready = await waitFor(() => articles().length || NO_RESULTS.test(bodyText()), 20000);
-    if (!ready || !articles().length) return { groups: [] };
-    const limit = Math.max(1, Math.min(200, Number(max) || 30));
-    const found = new Map();
-    let stable = 0;
-    for (let round = 0; round < 40 && found.size < limit; round++) {
-      const before = found.size;
-      for (const art of articles()) {
-        const g = readArticle(art);
-        if (g && !found.has(g.key)) found.set(g.key, g);
-      }
-      const last = articles().pop();
-      if (last) last.scrollIntoView({ block: "end" });
-      await sleep(stable ? 2000 : 1200);
-      if (found.size === before) stable++;
-      else stable = 0;
-      if (stable >= 4) break;
-    }
-    return { groups: [...found.values()].slice(0, limit) };
-  }
 
   function closeDialog(d) {
     const btn = [...d.querySelectorAll('[role="button"],button')].find((b) =>
@@ -831,30 +757,6 @@
     else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   }
 
-  /** Carrega em «Aderir» no resultado do grupo `wantedKey` e diz o que aconteceu. */
-  async function joinFromSearch(wantedKey) {
-    const wanted = String(wantedKey || "").toLowerCase();
-    if (loggedOut()) return { status: "limited", reason: "O Facebook pediu para iniciar sessão.", stop: true };
-    if (needsCheck()) return { status: "limited", reason: "O Facebook pediu uma verificação. Conclua-a e tente mais tarde.", stop: true };
-    await waitFor(() => articles().length || NO_RESULTS.test(bodyText()), 20000);
-    let art = null;
-    for (let round = 0; round < 15 && !art; round++) {
-      art = articles().find((a) => groupKeyOfArticle(a) === wanted) || null;
-      if (art) break;
-      const last = articles().pop();
-      if (!last) break;
-      last.scrollIntoView({ block: "end" });
-      await sleep(1500);
-    }
-    if (!art) return { status: "failed", reason: "O grupo já não aparece na pesquisa do Facebook.", stop: false };
-
-    const btn = articleButton(art);
-    if (btn.state === "member") return { status: "member", reason: "Já era membro deste grupo.", stop: false };
-    if (btn.state === "pending") return { status: "member", reason: "O pedido de adesão já estava feito.", stop: false };
-    if (!btn.el) return { status: "failed", reason: "Não encontrei o botão Aderir neste grupo.", stop: false };
-
-    return joinArticle(art, btn.el);
-  }
 
   /** Carrega no «Aderir» de um resultado e espera pelo que o Facebook responde. */
   async function joinArticle(art, joinBtn) {
@@ -943,5 +845,5 @@
     return { results, stop: false };
   }
 
-  window.__cmPartilhas = { scanGroups, shareToGroup, readPicker, scanSearch, joinFromSearch, joinFirst, searchQueries };
+  window.__cmPartilhas = { shareToGroup, readPicker, joinFirst, searchQueries };
 })();

@@ -31,8 +31,6 @@ yarn-error.log*
 *.tsbuildinfo
 
 
-# ZIP da extensão Partilhas (gerado por scripts/build-extension.mjs)
+# ZIP da extensão Partilhas Fast (gerado por scripts/build-extension.mjs)
 /public/extensao/
 
-# Cópia de extension/fb-page.js para a extensão Fast (gerada por scripts/build-extension.mjs)
-/extension-fast/fb-page.js

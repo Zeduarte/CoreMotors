@@ -18,12 +18,7 @@ import {
   normalizeName,
   type ShareResultStatus,
 } from "@/lib/fb-shares";
-import {
-  JOIN_DONE,
-  isValidTime,
-  pickJoinCandidates,
-  type FoundGroup,
-} from "@/lib/fb-discovery";
+import { isValidTime } from "@/lib/fb-discovery";
 import type { FbJoinStatus } from "@/lib/supabase/database.types";
 
 export type FastVehicleType = "car" | "motorcycle";
@@ -360,23 +355,6 @@ const JOIN_STATUSES = new Set<string>([
   "limited",
   "failed",
 ]);
-
-/** Os grupos da pesquisa a tentar: não tratados antes, nem já na lista da conta, com a palavra-chave no nome. */
-export function fastJoinCandidates(
-  found: readonly FoundGroup[],
-  query: string,
-  joins: readonly Pick<FastJoin, "key" | "status">[],
-  groups: readonly Pick<FastGroup, "key">[],
-): FoundGroup[] {
-  // Os grupos da conta são reconhecidos pelo nome; as adesões, pelo id do grupo.
-  const known = new Set<string>(groups.map((g) => g.key));
-  const skip = new Set<string>();
-  for (const j of joins) if (JOIN_DONE.includes(j.status)) skip.add(j.key);
-  return pickJoinCandidates(
-    found.filter((g) => !known.has(fastGroupKey(g.name))),
-    { keywords: [query], skipKeys: skip },
-  );
-}
 
 /** Um grupo onde entrou (ou já era membro) passa a poder receber partilhas. */
 export function addJoinedGroup(

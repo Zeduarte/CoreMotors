@@ -70,6 +70,7 @@ import {
   type FastWorker,
 } from "@/lib/fb-fast-db";
 import {
+  JOIN_DONE,
   JOIN_RECOMMENDED_PER_DAY,
   JOIN_STATUS_LABEL,
   WEEKDAY_SHORT,
@@ -931,7 +932,7 @@ export function FastSharesPanel({
         });
         const cur = stateRef.current;
         const skipKeys = cur.joins
-          .filter((j) => j.fbUserId === fb && j.status !== "failed")
+          .filter((j) => j.fbUserId === fb && JOIN_DONE.includes(j.status))
           .map((j) => j.key);
         const skipNames = accountOf(cur, fb).groups.map((g) => g.name);
         let r;
