@@ -39,6 +39,7 @@ export interface FastScheduleItem {
 type Command =
   | { type: "hello" }
   | { type: "readGroups" }
+  | { type: "readPicker"; payload: { adUrl: string } }
   | { type: "share"; payload: { adUrl: string; groupName: string; groupUrl: string | null } }
   | { type: "searchGroups"; payload: { query: string; max: number } }
   | { type: "joinGroup"; payload: { query: string; groupKey: string } }
@@ -99,6 +100,17 @@ export async function fastHello(): Promise<FastHello> {
 
 export function fastReadGroups(): Promise<{ fbUserId: string; groups: ScannedGroup[] }> {
   return send({ type: "readGroups" }, 4 * 60_000);
+}
+
+export interface PickerGroup {
+  name: string;
+  privacy: "public" | "private";
+  url: string | null;
+}
+
+/** Abre o anúncio → Partilhar → Grupo e lê a lista dessa janela (os grupos onde se pode partilhar), pela ordem. */
+export function fastReadPicker(adUrl: string): Promise<{ fbUserId: string; groups: PickerGroup[] }> {
+  return send({ type: "readPicker", payload: { adUrl } }, 5 * 60_000);
 }
 
 export function fastShare(adUrl: string, groupName: string, groupUrl: string | null): Promise<FastShareResult> {

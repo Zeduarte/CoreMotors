@@ -74,6 +74,7 @@ async function handle(msg, sender) {
   job = msg.type;
   try {
     if (msg.type === "readGroups") return { ok: true, result: await readGroups() };
+    if (msg.type === "readPicker") return { ok: true, result: await readPicker(msg.payload || {}) };
     if (msg.type === "share") return { ok: true, result: await share(msg.payload || {}) };
     if (msg.type === "searchGroups") return { ok: true, result: await searchGroups(msg.payload || {}) };
     if (msg.type === "joinGroup") return { ok: true, result: await joinGroup(msg.payload || {}) };
@@ -194,6 +195,24 @@ async function readGroups() {
     throw new Error("Não encontrei grupos na página do Facebook. Confirme que a lista de grupos abre e tente de novo.");
   if ((await fbUserId()) !== id) throw new Error("A conta do Facebook mudou durante a leitura. Nada foi gravado.");
   return { fbUserId: id, groups: r.groups };
+}
+
+/**
+ * Abre o anúncio, Partilhar → Grupo, e lê a lista dessa janela pela ordem do
+ * Facebook: só os grupos onde esta conta pode partilhar.
+ */
+async function readPicker({ adUrl }) {
+  if (!isFacebookUrl(adUrl)) throw new Error("O link do anúncio não é do Facebook.");
+  const id = await fbUserId();
+  if (!id) throw new Error("Este Chrome não tem sessão no Facebook. Inicie sessão em facebook.com e tente de novo.");
+  const tabId = await openWork(adUrl);
+  await sleep(2500);
+  await inject(tabId);
+  await bringToFront();
+  const r = await call(tabId, "readPicker");
+  if (r.error) throw new Error(r.error);
+  if ((await fbUserId()) !== id) throw new Error("A conta do Facebook mudou durante a leitura. Nada foi gravado.");
+  return { fbUserId: id, groups: Array.isArray(r.groups) ? r.groups : [] };
 }
 
 const STATUSES = new Set(["confirmed", "pending", "uncertain", "rate_limited", "failed", "attention"]);

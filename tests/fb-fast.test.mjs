@@ -117,20 +117,22 @@ test('análise: por anúncio e geral (publicadas, hoje, sucesso, por dia)', () =
   const at = '2026-12-10T10:01:00Z';
   const e = (groupKey, status, when = at) => ({ groupKey, groupName: groupKey, groupUrl: null, status, reason: '', at: when });
   const run = (id, entries) => ({ id, number: 1, adId: 'a1', adName: 'BMW', adUrl: adCar.url, adType: 'car', startedAt: at, endedAt: null, entries });
+  const account = { id: '123', groups, excluded: [], readAt: null };
   const s = {
     ...ff.EMPTY_FAST_STATE,
     ads: [adCar],
-    groups,
+    accounts: { 123: account },
     runs: { a1: run('r2', [e('c1', 'confirmed'), e('v1', 'failed')]) },
     history: [run('r1', [e('c1', 'confirmed', '2026-12-08T10:00:00Z'), e('b1', 'pending', '2026-12-08T10:05:00Z')])],
     joins: [{ key: 'g', name: 'G', url: 'https://www.facebook.com/groups/g/', query: 'carros', status: 'joined', reason: '', at }],
   };
-  const st = ff.adStats(s, adCar);
+  const st = ff.adStats(s, adCar, account);
   assert.equal(st.published, 3);
   assert.equal(st.reached, 2, 'c1 conta uma vez');
   assert.equal(st.eligible, 4);
   assert.equal(st.failed, 1);
-  const ov = ff.overview(s, new Date('2026-12-10T20:00:00Z'));
+  const ov = ff.overview(s, account, new Date('2026-12-10T20:00:00Z'));
+  assert.equal(ov.groups, groups.length);
   assert.equal(ov.published, 3);
   assert.equal(ov.today, 1);
   assert.equal(ov.successRate, 75);
@@ -140,19 +142,55 @@ test('análise: por anúncio e geral (publicadas, hoje, sucesso, por dia)', () =
   assert.equal(ov.perDay.at(-3).published, 2);
 });
 
-test('aderir: só grupos novos com a palavra-chave; entra na lista quem entrou', () => {
+test('aderir: só grupos novos com a palavra-chave (nunca os que já estão na lista da conta)', () => {
+  const list = ff.mergePickerGroups([], [{ name: 'Carros usados Porto' }], new Date()).groups;
   const found = [
     { key: 'n1', name: 'Carros usados Lisboa', url: 'https://www.facebook.com/groups/n1/', privacy: 'public', info: '', state: 'join' },
-    { key: 'c1', name: 'Carros usados Porto', url: 'https://www.facebook.com/groups/c1/', privacy: 'public', info: '', state: 'join' },
+    { key: '999', name: 'CARROS USADOS PORTO', url: 'https://www.facebook.com/groups/999/', privacy: 'public', info: '', state: 'join' },
     { key: 'n2', name: 'Carros e imóveis', url: 'https://www.facebook.com/groups/n2/', privacy: 'public', info: '', state: 'member' },
     { key: 'n3', name: 'Carros clássicos', url: 'https://www.facebook.com/groups/n3/', privacy: 'public', info: '', state: 'join' },
     { key: 'n4', name: 'Bicicletas', url: 'https://www.facebook.com/groups/n4/', privacy: 'public', info: '', state: 'join' },
   ];
-  const c = ff.fastJoinCandidates(found, 'carros', [{ key: 'n3', status: 'requested' }], groups).map((g) => g.key);
-  assert.deepEqual(c, ['n1']);
-  const after = ff.addJoinedGroup(groups, { key: 'n1', name: 'Carros usados Lisboa', url: 'https://www.facebook.com/groups/n1/', status: 'joined' });
-  assert.equal(after.length, groups.length + 1);
-  assert.equal(ff.addJoinedGroup(groups, { key: 'n9', name: 'X', url: 'https://www.facebook.com/groups/n9/', status: 'requested' }).length, groups.length);
+  const c = ff.fastJoinCandidates(found, 'carros', [{ key: 'n3', status: 'requested' }], list).map((g) => g.key);
+  assert.deepEqual(c, ['n1'], 'o 999 tem o nome de um grupo da lista');
+  const after = ff.addJoinedGroup(list, { key: 'n1', name: 'Carros usados Lisboa', url: 'https://www.facebook.com/groups/n1/', status: 'joined' });
+  assert.deepEqual(after.map((g) => g.name), ['Carros usados Porto', 'Carros usados Lisboa'], 'vai para o fim');
+  assert.equal(ff.addJoinedGroup(list, { key: 'n9', name: 'X', url: 'https://www.facebook.com/groups/n9/', status: 'requested' }).length, 1);
+});
+
+test('lista da janela de partilha: os novos vão para o fim, a ordem nunca muda', () => {
+  const t = new Date('2026-12-11T10:00:00Z');
+  const first = ff.mergePickerGroups([], [{ name: 'Feira de Vendas', privacy: 'public' }, { name: 'Auto PT Vendas' }, { name: 'auto pt vendas' }, { name: 'x' }], t);
+  assert.deepEqual(first.groups.map((g) => g.name), ['Feira de Vendas', 'Auto PT Vendas']);
+  assert.equal(first.added, 2);
+  // O Facebook reordenou a janela (grupos usados há pouco sobem): a lista guardada não muda.
+  const again = ff.mergePickerGroups(first.groups, [{ name: 'Compra e venda' }, { name: 'Auto PT Vendas', url: 'https://www.facebook.com/groups/77/' }, { name: 'Feira de Vendas' }], t);
+  assert.deepEqual(again.groups.map((g) => g.name), ['Feira de Vendas', 'Auto PT Vendas', 'Compra e venda']);
+  assert.equal(again.added, 1);
+  assert.equal(again.groups[1].url, 'https://www.facebook.com/groups/77/');
+});
+
+test('categoria à mão manda sobre a do nome', () => {
+  const [g] = ff.mergePickerGroups([], [{ name: 'Vendas do Aço' }], new Date()).groups;
+  assert.equal(ff.effectiveKind(g), 'general');
+  assert.equal(ff.effectiveKind({ ...g, kind: 'moto' }), 'moto');
+  assert.deepEqual(ff.eligibleGroups([{ ...g, kind: 'moto' }], 'car', ff.DEFAULT_FAST_FILTERS, new Set()), []);
+});
+
+test('continuar e horários: segue depois do último; no fim recomeça do início', () => {
+  const list = ff.mergePickerGroups([], ['Carros 1', 'Carros 2', 'Carros 3', 'Carros 4', 'Motas 5'].map((name) => ({ name })), new Date()).groups;
+  const account = { id: '1', groups: list, excluded: [], readAt: null };
+  const ad = { ...adCar, filters: F() };
+  const run = { entries: [] };
+  const take = (n) => {
+    const b = ff.nextBatch(account.groups, 'car', ad.filters, new Set(), run, n);
+    for (const g of b) run.entries.push({ groupKey: g.key, status: 'confirmed' });
+    return b.map((g) => g.name);
+  };
+  assert.deepEqual(take(2), ['Carros 1', 'Carros 2'], '12:00');
+  assert.deepEqual(take(2), ['Carros 3', 'Carros 4'], '12:10: os seguintes, nunca os anteriores');
+  assert.equal(ff.cycleFinished(account, ad, run), true, 'a mota nunca entra; acabou a lista');
+  assert.deepEqual(ff.nextBatch(account.groups, 'car', ad.filters, new Set(), null, 2).map((g) => g.name), ['Carros 1', 'Carros 2'], 'execução nova: do início');
 });
 
 test('horários: só os válidos; partilhar exige um anúncio que exista', () => {
@@ -160,13 +198,14 @@ test('horários: só os válidos; partilhar exige um anúncio que exista', () =>
   const s = ff.parseFastState(JSON.stringify({
     ads: [adCar],
     schedules: [
-      { id, kind: 'share', adId: 'a1', at: '21:00', weekdays: [1, 3], enabled: true },
+      { id, kind: 'share', adId: 'a1', at: '21:00', weekdays: [1, 3], enabled: true, limit: 7 },
       { id: '44444444-4444-4444-8444-444444444444', kind: 'share', adId: 'nao-existe', at: '21:00', weekdays: [1] },
       { id: '55555555-5555-4555-8555-555555555555', kind: 'join', at: '25:00', weekdays: [1] },
       { id: 'curto', kind: 'join', at: '09:00', weekdays: [1] },
     ],
   }));
   assert.deepEqual(s.schedules.map((x) => x.id), [id]);
+  assert.equal(s.schedules[0].limit, 7);
   assert.deepEqual(JSON.parse(JSON.stringify(ff.schedulesForExtension(s.schedules))), [{ id, at: '21:00', weekdays: [1, 3], enabled: true }]);
 });
 

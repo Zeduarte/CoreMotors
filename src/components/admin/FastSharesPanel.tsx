@@ -8,16 +8,22 @@ import {
   DEFAULT_FAST_FILTERS,
   EMPTY_FAST_STATE,
   FAST_KIND_LABEL,
+  FAST_STATUS_LABEL,
   MAX_BATCH,
+  accountOf,
   addJoinedGroup,
   adStats,
   archiveRun,
+  cycleFinished,
   doneKeys,
+  effectiveKind,
   eligibleGroups,
   fastGroupKind,
   fastJoinCandidates,
   formatPrice,
   isFastEligible,
+  lastResultByGroup,
+  mergePickerGroups,
   nextBatch,
   nextRunNumber,
   overview,
@@ -25,10 +31,12 @@ import {
   parsePrice,
   schedulesForExtension,
   shouldStop,
+  updateAccount,
+  type FastAccount,
   type FastAd,
   type FastEntry,
   type FastFilters,
-  type FastGroup,
+  type FastGroupKind,
   type FastJoin,
   type FastRun,
   type FastSchedule,
@@ -36,7 +44,7 @@ import {
   type FastStatus,
   type FastVehicleType,
 } from "@/lib/fb-fast";
-import { cleanScannedGroups, isFacebookUrl, isOlderVersion } from "@/lib/fb-shares";
+import { isFacebookUrl, isOlderVersion } from "@/lib/fb-shares";
 import {
   JOIN_RECOMMENDED_GAP_SECONDS,
   JOIN_RECOMMENDED_PER_DAY,
@@ -46,8 +54,8 @@ import {
   cleanKeywords,
   describeSchedule,
 } from "@/lib/fb-discovery";
-import { fastHello, fastJoinGroup, fastReadGroups, fastSearchGroups, fastSetSchedules, fastShare } from "@/lib/fb-fast-extension";
-import { Chip, EntriesList, Meter, Modal, OverviewPanel, RunDialog, StatTile, TypeIcon, hour, typeLabel, when } from "@/components/admin/FastParts";
+import { fastHello, fastJoinGroup, fastReadPicker, fastSearchGroups, fastSetSchedules, fastShare } from "@/lib/fb-fast-extension";
+import { Chip, EntriesList, Meter, Modal, OverviewPanel, RunDialog, STATUS_CLASS, StatTile, TypeIcon, hour, typeLabel, when } from "@/components/admin/FastParts";
 
 type ExtState =
   | { state: "checking" }
@@ -62,6 +70,9 @@ type View = "anuncios" | "grupos" | "horarios";
 /** Pausa entre grupos ao partilhar (segundos): o Facebook trava quem publica depressa demais. */
 const SHARE_GAP_SECONDS = 10;
 
+/** A lista de grupos da conta é relida (para juntar grupos novos) se tiver mais do que isto. */
+const REFRESH_AFTER_MS = 12 * 3600_000;
+
 const FILTERS: { key: keyof FastFilters; label: string; hint: string }[] = [
   { key: "dedicated", label: "Dedicados", hint: "Grupos de carros para um carro, de motas para uma mota (e «carros e motas»)" },
   { key: "general", label: "Gerais", hint: "Compra e venda, marketplace, classificados" },
@@ -69,6 +80,8 @@ const FILTERS: { key: keyof FastFilters; label: string; hint: string }[] = [
   { key: "classic", label: "Clássicos", hint: "Clássicos, vintage, antigos" },
   { key: "parts", label: "Peças", hint: "Peças, desmanches, acessórios" },
 ];
+
+const KIND_OPTIONS: FastGroupKind[] = ["car", "moto", "both", "general", "untyped", "classic", "parts", "other"];
 
 const BATCH_OPTIONS = [1, 2, 3, 5, 8, 10, 15, 20, 30, MAX_BATCH];
 
@@ -136,6 +149,7 @@ export function FastSharesPanel({
     try {
       const h = await fastHello();
       setExt(h.paired ? { state: "ready", version: h.version, fbUserId: h.fbUserId } : { state: "not_paired", version: h.version });
+      if (h.paired && h.fbUserId) setState((s) => (s.lastFbUserId === h.fbUserId ? s : { ...s, lastFbUserId: h.fbUserId }));
     } catch {
       setExt({ state: "missing" });
     }
@@ -146,6 +160,9 @@ export function FastSharesPanel({
   }, [checkExtension]);
 
   const ready = ext.state === "ready" && !!ext.fbUserId;
+  // A conta do Facebook ligada agora (ou a última vista, para mostrar os grupos dela).
+  const fbId = ext.state === "ready" && ext.fbUserId ? ext.fbUserId : state.lastFbUserId;
+  const account = accountOf(state, fbId);
 
   // Os horários vão para a extensão (é ela que abre a página à hora certa).
   const scheduleSig = JSON.stringify(schedulesForExtension(state.schedules));
@@ -156,22 +173,40 @@ export function FastSharesPanel({
     });
   }, [scheduleSig, loaded, ext.state]);
 
-  const ov = useMemo(() => overview(state, new Date()), [state]);
+  const ov = useMemo(() => overview(state, account, new Date()), [state, account]);
   const ad = state.ads.find((a) => a.id === state.selectedAdId) ?? null;
 
-  // ---- Grupos ---------------------------------------------------------------
-
-  async function readGroups(): Promise<FastGroup[] | null> {
-    setJob({ kind: "read", title: "A ler os grupos da conta", done: 0, total: 0, detail: null, countdown: 0 });
+  /** Confirma a conta do Facebook ligada agora (pode ter mudado desde que a página abriu). */
+  async function currentFbId(): Promise<string | null> {
     try {
-      const r = await fastReadGroups();
-      const groups = cleanScannedGroups(r.groups);
-      if (!groups.length) throw new Error("Não encontrei grupos na conta do Facebook.");
-      setState((s) => ({ ...s, groups, groupsReadAt: new Date().toISOString() }));
-      toast.success(`${groups.length} grupos lidos do Facebook.`);
-      return groups;
+      const h = await fastHello();
+      if (!h.paired || !h.fbUserId) return null;
+      setExt({ state: "ready", version: h.version, fbUserId: h.fbUserId });
+      setState((s) => (s.lastFbUserId === h.fbUserId ? s : { ...s, lastFbUserId: h.fbUserId }));
+      return h.fbUserId;
+    } catch {
+      return null;
+    }
+  }
+
+  // ---- Grupos: a lista da janela «Partilhar num grupo» ----------------------
+
+  /** Lê a janela de partilha do anúncio e junta os grupos novos à conta (sem mudar a ordem). */
+  async function refreshGroups(adUrl: string, quiet = false): Promise<FastAccount | null> {
+    setJob({ kind: "read", title: "A ler a lista de grupos da janela de partilha", done: 0, total: 0, detail: null, countdown: 0 });
+    try {
+      const r = await fastReadPicker(adUrl);
+      const readAt = new Date().toISOString();
+      const cur = accountOf(stateRef.current, r.fbUserId);
+      const m = mergePickerGroups(cur.groups, r.groups, new Date());
+      setState((s) => ({
+        ...updateAccount(s, r.fbUserId, (a) => ({ ...a, groups: mergePickerGroups(a.groups, r.groups, new Date()).groups, readAt })),
+        lastFbUserId: r.fbUserId,
+      }));
+      if (!quiet || m.added) toast.success(m.added ? `${m.added} grupo${m.added === 1 ? "" : "s"} novo${m.added === 1 ? "" : "s"} na lista.` : "A lista já estava completa.");
+      return { ...cur, id: r.fbUserId, groups: m.groups, readAt };
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Não consegui ler os grupos.");
+      toast.error(e instanceof Error ? e.message : "Não consegui ler a lista de grupos.");
       return null;
     } finally {
       setJob(null);
@@ -187,19 +222,42 @@ export function FastSharesPanel({
 
   // ---- Partilhar ------------------------------------------------------------
 
-  async function shareAd(adId: string) {
-    const s0 = stateRef.current;
-    const target = s0.ads.find((a) => a.id === adId);
+  /**
+   * Partilha o anúncio nos grupos seguintes da lista da conta, um a um, a partir
+   * do último já submetido nesta execução. `wrap` (horários): quando a lista
+   * acabou, fecha a execução e recomeça do início.
+   */
+  async function shareAd(adId: string, opts: { limit?: number; wrap?: boolean } = {}) {
+    const target = stateRef.current.ads.find((a) => a.id === adId);
     if (!target || job) return;
-    stopRef.current = false;
-    let groups = s0.groups;
-    if (!groups.length) {
-      const read = await readGroups();
-      if (!read) return;
-      groups = read;
+    const fb = await currentFbId();
+    if (!fb) {
+      toast.error("A extensão Fast ou o Facebook não estão ligados neste Chrome.");
+      return;
     }
+    stopRef.current = false;
+
+    // A lista da conta: lida da janela de partilha na primeira vez (e de 12 em 12 horas, para juntar grupos novos).
+    let acc = accountOf(stateRef.current, fb);
+    if (!acc.groups.length || !acc.readAt || Date.now() - new Date(acc.readAt).getTime() > REFRESH_AFTER_MS) {
+      const read = await refreshGroups(target.url, acc.groups.length > 0);
+      if (!read) return;
+      acc = read;
+    }
+    if (stopRef.current) return;
+
     try {
       let run = stateRef.current.runs[adId];
+      if (run && run.fbUserId && run.fbUserId !== fb && run.entries.length) {
+        toast.error(`Esta execução foi feita com outra conta do Facebook (${run.fbUserId}). Carregue em «Nova execução» para começar com esta.`);
+        return;
+      }
+      if (run && opts.wrap && cycleFinished(acc, target, run)) {
+        setState((s) => archiveRun(s, adId, new Date()));
+        await sleep(0);
+        run = undefined;
+        toast.info("Todos os grupos já tinham este anúncio: comecei uma execução nova, do início da lista.");
+      }
       if (!run) {
         const fresh: FastRun = {
           id: newId(),
@@ -208,16 +266,22 @@ export function FastSharesPanel({
           adName: target.name,
           adUrl: target.url,
           adType: target.type,
+          fbUserId: fb,
           startedAt: new Date().toISOString(),
           endedAt: null,
           entries: [],
         };
         run = fresh;
         setState((s) => ({ ...s, runs: { ...s.runs, [adId]: fresh } }));
+      } else if (!run.fbUserId) {
+        const fixed = { ...run, fbUserId: fb };
+        run = fixed;
+        setState((s) => ({ ...s, runs: { ...s.runs, [adId]: fixed } }));
       }
-      const batch = nextBatch(groups, target.type, target.filters, new Set(stateRef.current.excluded), run, target.batchSize);
+
+      const batch = nextBatch(acc.groups, target.type, target.filters, new Set(acc.excluded), run, opts.limit ?? target.batchSize);
       if (!batch.length) {
-        toast.info("Já partilhou em todos os grupos que servem a este anúncio. Carregue em «Começar de novo» para recomeçar.");
+        toast.info("Chegou ao fim da lista de grupos para este anúncio. Carregue em «Nova execução» para recomeçar do início.");
         return;
       }
       const runId = run.id;
@@ -260,13 +324,18 @@ export function FastSharesPanel({
   function startOver(adId: string) {
     if (job) return;
     setState((s) => archiveRun(s, adId, new Date()));
-    toast.success("Execução guardada no histórico. Pode começar de novo.");
+    toast.success("Execução guardada no histórico. A próxima começa do início da lista.");
   }
 
   // ---- Aderir a grupos novos -------------------------------------------------
 
-  async function runJoins() {
+  async function runJoins(limit?: number) {
     if (job) return;
+    const fb = await currentFbId();
+    if (!fb) {
+      toast.error("A extensão Fast ou o Facebook não estão ligados neste Chrome.");
+      return;
+    }
     const s0 = stateRef.current;
     const keywords = cleanKeywords(s0.joinKeywords);
     if (!keywords.length) {
@@ -275,7 +344,7 @@ export function FastSharesPanel({
       return;
     }
     stopRef.current = false;
-    const max = s0.joinMax;
+    const max = limit ?? s0.joinMax;
     let tried = 0;
     let joined = 0;
     const title = "A aderir a grupos novos";
@@ -290,7 +359,8 @@ export function FastSharesPanel({
           toast.error(e instanceof Error ? e.message : `A pesquisa «${kw}» falhou.`);
           continue;
         }
-        const candidates = fastJoinCandidates(found, kw, stateRef.current.joins, stateRef.current.groups);
+        // Nunca tenta grupos que já estão na lista desta conta.
+        const candidates = fastJoinCandidates(found, kw, stateRef.current.joins, accountOf(stateRef.current, fb).groups);
         for (const g of candidates) {
           if (stopRef.current || tried >= max) break outer;
           if (tried > 0) {
@@ -307,7 +377,7 @@ export function FastSharesPanel({
           tried++;
           if (r.status === "joined" || r.status === "requested") joined++;
           const join: FastJoin = { key: g.key, name: g.name, url: g.url, query: kw, status: r.status, reason: r.reason, at: new Date().toISOString() };
-          setState((s) => ({ ...s, joins: [join, ...s.joins].slice(0, 1000), groups: addJoinedGroup(s.groups, join) }));
+          setState((s) => updateAccount({ ...s, joins: [join, ...s.joins].slice(0, 1000) }, fb, (a) => ({ ...a, groups: addJoinedGroup(a.groups, join) })));
           if (r.stop || r.status === "limited") {
             toast.error(`Parei: ${r.reason || "o Facebook não deixou continuar."}`);
             break outer;
@@ -329,11 +399,11 @@ export function FastSharesPanel({
     router.replace("/admin/partilhas/fast");
     if (!item || !item.enabled) return;
     setState((s) => ({ ...s, schedules: s.schedules.map((x) => (x.id === item.id ? { ...x, lastRunAt: new Date().toISOString() } : x)) }));
-    toast.info(`Horário: ${item.kind === "join" ? "procurar e aderir a grupos" : "partilhar"} (${describeSchedule(item.weekdays, item.at)}).`);
-    if (item.kind === "join") void runJoins();
+    toast.info(`Horário: ${item.kind === "join" ? "procurar e aderir a grupos" : "partilhar"} (${describeSchedule(item.weekdays, item.at)}, ${item.limit} grupos).`);
+    if (item.kind === "join") void runJoins(item.limit);
     else if (item.adId) {
       setState((s) => ({ ...s, selectedAdId: item.adId }));
-      void shareAd(item.adId);
+      void shareAd(item.adId, { limit: item.limit, wrap: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoId, loaded, ready]);
@@ -354,7 +424,7 @@ export function FastSharesPanel({
         {(
           [
             ["anuncios", `Anúncios (${state.ads.length})`],
-            ["grupos", `Grupos (${state.groups.length})`],
+            ["grupos", `Grupos (${account.groups.length})`],
             ["horarios", `Horários (${state.schedules.length})`],
           ] as const
         ).map(([v, label]) => (
@@ -374,6 +444,7 @@ export function FastSharesPanel({
         <AdsView
           state={state}
           setState={setState}
+          account={account}
           ad={ad}
           busy={busy}
           ready={ready}
@@ -383,7 +454,21 @@ export function FastSharesPanel({
         />
       )}
       {view === "grupos" && (
-        <GroupsView state={state} setState={setState} ad={ad} busy={busy} ready={ready} onRead={() => void readGroups()} onJoin={() => void runJoins()} />
+        <GroupsView
+          state={state}
+          setState={setState}
+          account={account}
+          fbId={fbId}
+          ad={ad}
+          busy={busy}
+          ready={ready}
+          onRefresh={() => {
+            const a = ad ?? state.ads[0];
+            if (!a) toast.error("Guarde primeiro um anúncio: a lista é lida na janela «Partilhar» de um anúncio.");
+            else void refreshGroups(a.url);
+          }}
+          onJoin={() => void runJoins()}
+        />
       )}
       {view === "horarios" && <SchedulesView state={state} setState={setState} extReady={ext.state === "ready"} />}
 
@@ -401,6 +486,7 @@ type SetState = React.Dispatch<React.SetStateAction<FastState>>;
 function AdsView({
   state,
   setState,
+  account,
   ad,
   busy,
   ready,
@@ -410,6 +496,7 @@ function AdsView({
 }: {
   state: FastState;
   setState: SetState;
+  account: FastAccount;
   ad: FastAd | null;
   busy: boolean;
   ready: boolean;
@@ -422,7 +509,7 @@ function AdsView({
       <div role="tablist" aria-label="Anúncios" className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
         {state.ads.map((a) => {
           const active = a.id === state.selectedAdId;
-          const st = adStats(state, a);
+          const st = adStats(state, a, account);
           return (
             <button
               key={a.id}
@@ -458,7 +545,18 @@ function AdsView({
       </div>
 
       {ad ? (
-        <AdTab key={ad.id} state={state} setState={setState} ad={ad} busy={busy} ready={ready} onShare={onShare} onStartOver={onStartOver} onOpenRun={onOpenRun} />
+        <AdTab
+          key={ad.id}
+          state={state}
+          setState={setState}
+          account={account}
+          ad={ad}
+          busy={busy}
+          ready={ready}
+          onShare={onShare}
+          onStartOver={onStartOver}
+          onOpenRun={onOpenRun}
+        />
       ) : (
         <NewAdForm setState={setState} />
       )}
@@ -540,6 +638,7 @@ function NewAdForm({ setState }: { setState: SetState }) {
 function AdTab({
   state,
   setState,
+  account,
   ad,
   busy,
   ready,
@@ -549,6 +648,7 @@ function AdTab({
 }: {
   state: FastState;
   setState: SetState;
+  account: FastAccount;
   ad: FastAd;
   busy: boolean;
   ready: boolean;
@@ -557,13 +657,17 @@ function AdTab({
   onOpenRun: (r: FastRun) => void;
 }) {
   const run = state.runs[ad.id] ?? null;
-  const st = adStats(state, ad);
-  const excluded = useMemo(() => new Set(state.excluded), [state.excluded]);
+  const st = adStats(state, ad, account);
+  const excluded = useMemo(() => new Set(account.excluded), [account.excluded]);
   const done = doneKeys(run);
-  const eligible = eligibleGroups(state.groups, ad.type, ad.filters, excluded);
+  const eligible = eligibleGroups(account.groups, ad.type, ad.filters, excluded);
   const remaining = eligible.filter((g) => !done.has(g.key)).length;
+  const upcoming = nextBatch(account.groups, ad.type, ad.filters, excluded, run, ad.batchSize);
   const history = state.history.filter((r) => r.adId === ad.id);
-  const nextCount = state.groups.length ? Math.min(ad.batchSize, remaining) : ad.batchSize;
+  const hasList = account.groups.length > 0;
+  const started = !!run && run.entries.length > 0;
+  const finished = hasList && eligible.length > 0 && remaining === 0;
+  const nextCount = hasList ? upcoming.length : ad.batchSize;
 
   const update = (patch: Partial<FastAd>) => setState((s) => ({ ...s, ads: s.ads.map((a) => (a.id === ad.id ? { ...a, ...patch } : a)) }));
 
@@ -602,7 +706,7 @@ function AdTab({
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <StatTile label="Publicadas" value={st.published} hint={st.pending ? `${st.pending} para aprovação` : undefined} />
           <StatTile label="Grupos alcançados" value={st.reached} hint={`de ${st.eligible} que servem`} />
-          <StatTile label="Não submetidas" value={st.failed} />
+          <StatTile label="Com erro" value={st.failed} />
           <StatTile label="Execuções" value={st.runs} />
         </div>
         <div className="space-y-1">
@@ -638,26 +742,51 @@ function AdTab({
             </select>
           </label>
         </div>
-        <p className="text-xs text-paper/40">
-          {ad.type === "car" ? "Um carro nunca vai para grupos de motas." : "Uma mota nunca vai para grupos de carros."}{" "}
-          {state.groups.length
-            ? `${eligible.length} grupos servem a este anúncio · ${remaining} por partilhar nesta execução.`
-            : "Os grupos da sua conta são lidos ao partilhar pela primeira vez."}
-        </p>
+
+        {/* O que vai acontecer a seguir */}
+        <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-4">
+          {!hasList ? (
+            <p className="text-sm text-paper/60">
+              Na primeira partilha a extensão abre o anúncio → Partilhar → Grupo e guarda a lista de grupos dessa janela (desta conta do
+              Facebook), pela ordem. Depois partilha um a um, por essa ordem.
+            </p>
+          ) : finished ? (
+            <p className="text-sm text-paper/60">
+              Esta execução já passou por todos os {eligible.length} grupos que servem a este anúncio. Carregue em «Nova execução» para
+              recomeçar do início da lista.
+            </p>
+          ) : (
+            <>
+              <p className="text-sm text-paper/60">
+                {started ? `Continua depois de «${run!.entries[run!.entries.length - 1]!.groupName}»` : "Começa do início da lista"} ·{" "}
+                {remaining} de {eligible.length} grupos por partilhar nesta execução. A seguir:
+              </p>
+              <ol className="mt-2 space-y-1 text-sm">
+                {upcoming.map((g, i) => (
+                  <li key={g.key} className="flex items-center gap-2">
+                    <span className="w-5 text-right text-xs tabular-nums text-paper/40">{i + 1}.</span>
+                    <span className="truncate text-paper">{g.name}</span>
+                    <span className="rounded-full bg-white/5 px-2 py-0.5 text-xs text-paper/50">{FAST_KIND_LABEL[effectiveKind(g)]}</span>
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
+        </div>
+
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            className="btn-primary min-w-[11rem]"
-            disabled={busy || !ready || (state.groups.length > 0 && remaining === 0)}
-            onClick={() => onShare(ad.id)}
-          >
-            Partilhar em {nextCount} grupo{nextCount === 1 ? "" : "s"}
+          <button type="button" className="btn-primary min-w-[11rem]" disabled={busy || !ready || finished} onClick={() => onShare(ad.id)}>
+            {started ? `Continuar (${nextCount})` : `Partilhar em ${nextCount} grupo${nextCount === 1 ? "" : "s"}`}
           </button>
           <button type="button" className="btn-ghost" disabled={busy || !run} onClick={() => onStartOver(ad.id)}>
-            Começar de novo
+            Nova execução
           </button>
           {!ready && <span className="text-xs text-amber-300">Ligue a extensão Fast e o Facebook (em cima) para partilhar.</span>}
         </div>
+        <p className="text-xs text-paper/40">
+          {ad.type === "car" ? "Um carro nunca vai para grupos de motas." : "Uma mota nunca vai para grupos de carros."} Os grupos que não servem
+          são saltados; a categoria de cada grupo pode ser mudada em Grupos.
+        </p>
       </section>
 
       {/* Execução em curso */}
@@ -666,11 +795,7 @@ function AdTab({
           <h3 className="font-semibold text-paper">{run ? `Execução ${run.number} — em curso` : "Execução em curso"}</h3>
           {run && <span className="text-xs text-paper/50">iniciada {when(run.startedAt)}</span>}
         </div>
-        {run && run.entries.length ? (
-          <EntriesList entries={run.entries} />
-        ) : (
-          <p className="text-sm text-paper/50">Ainda nada partilhado nesta execução.</p>
-        )}
+        {run && run.entries.length ? <EntriesList entries={run.entries} /> : <p className="text-sm text-paper/50">Ainda nada partilhado nesta execução.</p>}
       </section>
 
       {/* Histórico deste anúncio */}
@@ -697,7 +822,7 @@ function AdTab({
             })}
           </div>
         ) : (
-          <p className="text-sm text-paper/50">As execuções terminadas com «Começar de novo» aparecem aqui.</p>
+          <p className="text-sm text-paper/50">As execuções terminadas com «Nova execução» aparecem aqui.</p>
         )}
       </section>
     </div>
@@ -705,48 +830,150 @@ function AdTab({
 }
 
 // ---------------------------------------------------------------------------
-// Grupos: a lista da conta e procurar/aderir a grupos novos
+// Grupos: a lista da conta (pela ordem da janela de partilha) e aderir a novos
 // ---------------------------------------------------------------------------
 
 function GroupsView({
   state,
   setState,
+  account,
+  fbId,
   ad,
   busy,
   ready,
-  onRead,
+  onRefresh,
   onJoin,
 }: {
   state: FastState;
   setState: SetState;
+  account: FastAccount;
+  fbId: string | null;
   ad: FastAd | null;
   busy: boolean;
   ready: boolean;
-  onRead: () => void;
+  onRefresh: () => void;
   onJoin: () => void;
 }) {
   const [filter, setFilter] = useState("");
   const [showJoins, setShowJoins] = useState(false);
-  const excluded = new Set(state.excluded);
+  const excluded = new Set(account.excluded);
   const now = Date.now();
   const joins24 = state.joins.filter((j) => (j.status === "joined" || j.status === "requested") && now - new Date(j.at).getTime() < 86_400_000).length;
   const q = filter.trim().toLowerCase();
-  const list = q ? state.groups.filter((g) => g.name.toLowerCase().includes(q)) : state.groups;
+  const indexed = account.groups.map((g, i) => ({ g, n: i + 1 }));
+  const list = q ? indexed.filter(({ g }) => g.name.toLowerCase().includes(q)) : indexed;
+  const last = ad ? lastResultByGroup(state, ad.id) : new Map<string, FastEntry>();
   const kinds = new Map<string, number>();
-  for (const g of state.groups) {
-    const k = FAST_KIND_LABEL[fastGroupKind(g.name)];
+  for (const g of account.groups) {
+    const k = FAST_KIND_LABEL[effectiveKind(g)];
     kinds.set(k, (kinds.get(k) ?? 0) + 1);
   }
+  const setGroup = (key: string, patch: { kind?: FastGroupKind | null }) =>
+    fbId &&
+    setState((s) => updateAccount(s, fbId, (a) => ({ ...a, groups: a.groups.map((g) => (g.key === key ? { ...g, ...patch } : g)) })));
+  const toggleExcluded = (key: string) =>
+    fbId &&
+    setState((s) =>
+      updateAccount(s, fbId, (a) => ({ ...a, excluded: a.excluded.includes(key) ? a.excluded.filter((k) => k !== key) : [...a.excluded, key] })),
+    );
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+      {/* Os grupos da conta */}
+      <section className="card space-y-3 p-5">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex-1">
+            <h2 className="text-lg font-semibold text-paper">Grupos da conta ({account.groups.length})</h2>
+            <p className="text-xs text-paper/45">
+              {fbId ? `Conta do Facebook ${fbId}` : "Ligue a extensão Fast para ver a conta"}
+              {account.readAt ? ` · lista atualizada ${when(account.readAt)}` : ""}
+            </p>
+          </div>
+          <button type="button" className="btn-ghost" disabled={busy || !ready || !state.ads.length} onClick={onRefresh} title="Lê a janela «Partilhar num grupo» e junta os grupos novos ao fim da lista">
+            Juntar grupos novos
+          </button>
+        </div>
+        <p className="text-xs text-paper/45">
+          A lista é a da janela «Partilhar → Grupo» do Facebook (só grupos onde esta conta pode partilhar), pela ordem em que apareceram.
+          É esta a ordem das partilhas. A categoria vem do nome; mude-a se estiver errada.
+        </p>
+        {kinds.size > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {[...kinds.entries()].map(([k, n]) => (
+              <span key={k} className="rounded-full bg-white/5 px-2.5 py-0.5 text-xs text-paper/60">
+                {k} · {n}
+              </span>
+            ))}
+          </div>
+        )}
+        {account.groups.length ? (
+          <>
+            <input className="field" placeholder="Procurar na lista…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <ul className="max-h-[34rem] divide-y divide-white/5 overflow-y-auto">
+              {list.map(({ g, n }) => {
+                const kind = effectiveKind(g);
+                const off = excluded.has(g.key);
+                const fits = ad ? isFastEligible(kind, ad.type, ad.filters) : null;
+                const res = last.get(g.key);
+                return (
+                  <li key={g.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
+                    <span className="w-7 text-right text-xs tabular-nums text-paper/40">{n}.</span>
+                    <span className={`min-w-0 flex-1 truncate ${off || fits === false ? "text-paper/35 line-through decoration-white/20" : "text-paper"}`}>
+                      {g.url ? (
+                        <a href={g.url} target="_blank" rel="noreferrer" className="hover:underline">
+                          {g.name}
+                        </a>
+                      ) : (
+                        g.name
+                      )}
+                      {g.privacy === "private" && <span className="ml-1.5 text-xs text-paper/40">privado</span>}
+                    </span>
+                    {res &&
+                      (res.postUrl ? (
+                        <a href={res.postUrl} target="_blank" rel="noreferrer" className={`rounded-full px-2 py-0.5 text-xs ${STATUS_CLASS[res.status]}`} title={res.reason}>
+                          {FAST_STATUS_LABEL[res.status]} ↗
+                        </a>
+                      ) : (
+                        <span className={`rounded-full px-2 py-0.5 text-xs ${STATUS_CLASS[res.status]}`} title={res.reason}>
+                          {FAST_STATUS_LABEL[res.status]}
+                        </span>
+                      ))}
+                    <select
+                      aria-label={`Categoria de ${g.name}`}
+                      className="field h-8 !w-36 !py-0 text-xs"
+                      value={g.kind ?? ""}
+                      onChange={(e) => setGroup(g.key, { kind: (e.target.value || null) as FastGroupKind | null })}
+                    >
+                      <option value="">Auto: {FAST_KIND_LABEL[fastGroupKind(g.name)]}</option>
+                      {KIND_OPTIONS.map((k) => (
+                        <option key={k} value={k}>
+                          {FAST_KIND_LABEL[k]}
+                        </option>
+                      ))}
+                    </select>
+                    <button type="button" className="w-14 text-right text-xs text-paper/50 underline hover:text-paper" onClick={() => toggleExcluded(g.key)}>
+                      {off ? "Incluir" : "Excluir"}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            {ad && <p className="text-xs text-paper/40">Riscados: não servem a «{ad.name}» (pela categoria e pelos filtros do anúncio) ou foram excluídos.</p>}
+          </>
+        ) : (
+          <p className="text-sm text-paper/50">
+            Ainda sem grupos desta conta. São guardados sozinhos na primeira partilha (ou carregue em «Juntar grupos novos»).
+          </p>
+        )}
+      </section>
+
       {/* Procurar e aderir */}
       <section className="card h-fit space-y-4 p-5">
         <div>
           <h2 className="text-lg font-semibold text-paper">Procurar e aderir a grupos</h2>
           <p className="mt-1 text-sm text-paper/50">
-            Escreva palavras-chave; a extensão pesquisa no Facebook e carrega em «Aderir» nos grupos com essas palavras no nome
-            (nunca nos de outros artigos). Os grupos onde entrar passam a receber partilhas.
+            A extensão pesquisa no Facebook pelas palavras-chave e carrega em «Aderir» nos grupos com essas palavras no nome. Nunca tenta
+            os que já estão na lista desta conta nem os de outros artigos. Os grupos onde entrar vão para o fim da lista.
           </p>
         </div>
         <label className="block text-sm">
@@ -773,8 +1000,8 @@ function GroupsView({
           grupos de cada vez
         </label>
         <p className={`text-xs ${joins24 >= JOIN_RECOMMENDED_PER_DAY ? "text-amber-300" : "text-paper/40"}`}>
-          Hoje (24 h): {joins24} adesões. Recomendado até {JOIN_RECOMMENDED_PER_DAY} por dia, com {JOIN_RECOMMENDED_GAP_SECONDS} s entre cada uma, para
-          o Facebook não bloquear a conta.
+          Hoje (24 h): {joins24} adesões. Recomendado até {JOIN_RECOMMENDED_PER_DAY} por dia, com {JOIN_RECOMMENDED_GAP_SECONDS} s entre cada uma, para o
+          Facebook não bloquear a conta.
         </p>
         <button type="button" className="btn-primary" disabled={busy || !ready || !cleanKeywords(state.joinKeywords).length} onClick={onJoin}>
           Procurar e aderir
@@ -785,56 +1012,6 @@ function GroupsView({
               Ver adesões ({state.joins.length})
             </button>
           </div>
-        )}
-      </section>
-
-      {/* Os grupos da conta */}
-      <section className="card space-y-3 p-5">
-        <div className="flex flex-wrap items-center gap-3">
-          <h2 className="flex-1 text-lg font-semibold text-paper">Grupos da conta ({state.groups.length})</h2>
-          <button type="button" className="btn-ghost" disabled={busy || !ready} onClick={onRead}>
-            Ler grupos do Facebook
-          </button>
-        </div>
-        {state.groupsReadAt && <p className="text-xs text-paper/40">Lidos em {when(state.groupsReadAt)}</p>}
-        {kinds.size > 0 && (
-          <div className="flex flex-wrap gap-1.5">
-            {[...kinds.entries()].map(([k, n]) => (
-              <span key={k} className="rounded-full bg-white/5 px-2.5 py-0.5 text-xs text-paper/60">
-                {k} · {n}
-              </span>
-            ))}
-          </div>
-        )}
-        {state.groups.length ? (
-          <>
-            <input className="field" placeholder="Procurar na lista…" value={filter} onChange={(e) => setFilter(e.target.value)} />
-            <ul className="max-h-[30rem] divide-y divide-white/5 overflow-y-auto">
-              {list.map((g) => {
-                const kind = fastGroupKind(g.name);
-                const off = excluded.has(g.key);
-                const fits = ad ? isFastEligible(kind, ad.type, ad.filters) : null;
-                return (
-                  <li key={g.key} className="flex items-center gap-3 py-2 text-sm">
-                    <span className={`min-w-0 flex-1 truncate ${off || fits === false ? "text-paper/35 line-through decoration-white/20" : "text-paper"}`}>{g.name}</span>
-                    <span className="rounded-full bg-white/5 px-2 py-0.5 text-xs text-paper/60">{FAST_KIND_LABEL[kind]}</span>
-                    <button
-                      type="button"
-                      className="w-14 text-right text-xs text-paper/50 underline hover:text-paper"
-                      onClick={() =>
-                        setState((s) => ({ ...s, excluded: s.excluded.includes(g.key) ? s.excluded.filter((k) => k !== g.key) : [...s.excluded, g.key] }))
-                      }
-                    >
-                      {off ? "Incluir" : "Excluir"}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-            {ad && <p className="text-xs text-paper/40">Riscados: não servem a «{ad.name}» (pelos filtros do anúncio) ou foram excluídos.</p>}
-          </>
-        ) : (
-          <p className="text-sm text-paper/50">Ainda não leu os grupos. Carregue em «Ler grupos do Facebook» (ou partilhe: são lidos na primeira vez).</p>
         )}
       </section>
 
@@ -867,8 +1044,9 @@ function GroupsView({
 function SchedulesView({ state, setState, extReady }: { state: FastState; setState: SetState; extReady: boolean }) {
   const [kind, setKind] = useState<FastSchedule["kind"]>(state.ads.length ? "share" : "join");
   const [adId, setAdId] = useState(state.ads[0]?.id ?? "");
-  const [at, setAt] = useState("21:00");
+  const [at, setAt] = useState("12:00");
   const [days, setDays] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [limit, setLimit] = useState(DEFAULT_BATCH);
 
   function add(e: React.FormEvent) {
     e.preventDefault();
@@ -876,8 +1054,17 @@ function SchedulesView({ state, setState, extReady }: { state: FastState; setSta
     if (kind === "share" && !adId) return void toast.error("Escolha o anúncio.");
     if (kind === "join" && !cleanKeywords(state.joinKeywords).length)
       return void toast.error("Primeiro escreva as palavras-chave em Grupos → Procurar e aderir.");
-    const item: FastSchedule = { id: newId(), kind, adId: kind === "share" ? adId : null, at, weekdays: [...days].sort(), enabled: true, lastRunAt: null };
-    setState((s) => ({ ...s, schedules: [...s.schedules, item] }));
+    const item: FastSchedule = {
+      id: newId(),
+      kind,
+      adId: kind === "share" ? adId : null,
+      at,
+      weekdays: [...days].sort(),
+      enabled: true,
+      lastRunAt: null,
+      limit: Math.max(1, Math.min(MAX_BATCH, Math.floor(limit) || 1)),
+    };
+    setState((s) => ({ ...s, schedules: [...s.schedules, item].sort((a, b) => a.at.localeCompare(b.at)) }));
     toast.success("Horário criado.");
   }
 
@@ -890,8 +1077,8 @@ function SchedulesView({ state, setState, extReady }: { state: FastState; setSta
         <div>
           <h2 className="text-lg font-semibold text-paper">Novo horário</h2>
           <p className="mt-1 text-sm text-paper/50">
-            À hora marcada a extensão abre esta página e faz o trabalho sozinha. O Chrome tem de estar aberto (se estiver fechado,
-            corre quando abrir, até 2 horas depois).
+            À hora marcada a extensão abre esta página e faz o trabalho sozinha. Cada horário continua onde o anterior parou (nunca
+            repete grupos); quando a lista acaba, o seguinte recomeça do início. O Chrome tem de estar aberto.
           </p>
         </div>
         <div role="radiogroup" aria-label="O que fazer" className="flex w-fit gap-1 rounded-full border border-white/10 p-1">
@@ -920,21 +1107,33 @@ function SchedulesView({ state, setState, extReady }: { state: FastState; setSta
               {!state.ads.length && <option value="">Sem anúncios</option>}
               {state.ads.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.name} — {a.batchSize} grupos de cada vez
+                  {a.name}
                 </option>
               ))}
             </select>
           </label>
         ) : (
           <p className="text-sm text-paper/60">
-            Palavras-chave: <span className="text-paper">{cleanKeywords(state.joinKeywords).join(", ") || "nenhuma (defina em Grupos)"}</span> · até{" "}
-            {state.joinMax} grupos
+            Palavras-chave: <span className="text-paper">{cleanKeywords(state.joinKeywords).join(", ") || "nenhuma (defina em Grupos)"}</span>
           </p>
         )}
-        <label className="flex items-center gap-3 text-sm text-paper/70">
-          Hora
-          <input type="time" className="field h-10 !w-32" value={at} onChange={(e) => setAt(e.target.value)} required />
-        </label>
+        <div className="flex flex-wrap items-center gap-4">
+          <label className="flex items-center gap-3 text-sm text-paper/70">
+            Hora
+            <input type="time" className="field h-10 !w-32" value={at} onChange={(e) => setAt(e.target.value)} required />
+          </label>
+          <label className="flex items-center gap-3 text-sm text-paper/70">
+            {kind === "share" ? "Grupos" : "Adesões"}
+            <input
+              type="number"
+              min={1}
+              max={MAX_BATCH}
+              className="field h-10 !w-20"
+              value={limit}
+              onChange={(e) => setLimit(Math.max(1, Math.min(MAX_BATCH, Math.floor(Number(e.target.value) || 1))))}
+            />
+          </label>
+        </div>
         <div className="flex flex-wrap gap-1.5">
           {order.map((d) => (
             <Chip key={d} checked={days.includes(d)} onChange={(v) => setDays((cur) => (v ? [...cur, d] : cur.filter((x) => x !== d)))}>
@@ -956,9 +1155,10 @@ function SchedulesView({ state, setState, extReady }: { state: FastState; setSta
           <ul className="divide-y divide-white/5">
             {state.schedules.map((x) => (
               <li key={x.id} className="flex flex-wrap items-center gap-3 py-3">
+                <span className="w-14 text-lg font-semibold tabular-nums text-paper">{x.at}</span>
                 <div className="min-w-0 flex-1">
                   <p className={`text-sm font-medium ${x.enabled ? "text-paper" : "text-paper/40"}`}>
-                    {x.kind === "share" ? `Partilhar «${adName(x.adId)}»` : "Procurar e aderir a grupos"}
+                    {x.kind === "share" ? `Partilhar «${adName(x.adId)}» em ${x.limit} grupos` : `Aderir a até ${x.limit} grupos`}
                   </p>
                   <p className="text-xs text-paper/50">
                     {describeSchedule(x.weekdays, x.at)}
@@ -979,7 +1179,7 @@ function SchedulesView({ state, setState, extReady }: { state: FastState; setSta
             ))}
           </ul>
         ) : (
-          <p className="text-sm text-paper/50">Sem horários. Crie um ao lado: por exemplo, partilhar um anúncio todos os dias às 21:00.</p>
+          <p className="text-sm text-paper/50">Sem horários. Ex.: «BMW» 5 grupos às 12:00 e mais 5 às 12:10 — o segundo faz os 5 seguintes.</p>
         )}
       </section>
     </div>
