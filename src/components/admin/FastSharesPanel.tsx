@@ -1074,8 +1074,9 @@ export function FastSharesPanel({
     );
 
   const busy = !!job;
+  // Pode-se ver as outras contas enquanto este Chrome trabalha: o trabalho
+  // segue com o anúncio e a conta com que começou.
   function selectProfile(id: string) {
-    if (busy) return;
     setState((s) => ({
       ...s,
       selectedProfileId: id,
@@ -1166,6 +1167,15 @@ export function FastSharesPanel({
         onEdit={(id) => setAccountEdit(id)}
         onDelete={deleteProfile}
       />
+      {job && state.profiles.length > 1 && (
+        <p className="rounded-2xl border border-sky-400/20 bg-sky-400/5 px-4 py-3 text-xs text-paper/65">
+          Este Chrome está ocupado com o trabalho acima: pode ver as outras
+          contas, mas só partilha com uma de cada vez (o Facebook só tem uma
+          conta aberta por perfil do Chrome). Para pôr outra conta a partilhar
+          ao mesmo tempo, abra o Fast noutro perfil do Chrome com a extensão e
+          escolha nele «Este Chrome trabalha para» essa conta.
+        </p>
+      )}
 
       <OverviewPanel data={ov} />
 
@@ -1398,7 +1408,6 @@ function AccountsBar({
               <button
                 type="button"
                 aria-pressed={active}
-                disabled={busy && !active}
                 onClick={() => onSelect(p.id)}
                 className="flex items-center gap-2.5 px-3.5 py-2 text-left disabled:opacity-50"
               >
@@ -1745,7 +1754,6 @@ function AdsView({
                 role="tab"
                 type="button"
                 aria-selected={active}
-                disabled={busy && !active}
                 onClick={() => setState((s) => ({ ...s, selectedAdId: a.id }))}
                 className="flex items-center gap-2 px-3.5 py-2 text-left disabled:opacity-50"
               >
