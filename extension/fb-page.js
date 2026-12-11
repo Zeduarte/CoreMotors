@@ -380,23 +380,42 @@
    * depois de Publicar costuma trazer «Ver publicação»). Normalizados para
    * https://www.facebook.com/groups/<grupo>/posts/<id>/.
    */
+  function postUrlOf(href) {
+    let u;
+    try {
+      u = new URL(href, location.href);
+    } catch {
+      return null;
+    }
+    if (!/(^|\.)facebook\.com$/.test(u.hostname)) return null;
+    const m = u.pathname.match(/^\/groups\/([^/]+)\/(?:posts|permalink)\/(\d+)/);
+    if (m) return `https://www.facebook.com/groups/${m[1]}/posts/${m[2]}/`;
+    if (u.pathname === "/permalink.php" && u.searchParams.get("story_fbid") && u.searchParams.get("id"))
+      return `https://www.facebook.com/permalink.php?story_fbid=${u.searchParams.get("story_fbid")}&id=${u.searchParams.get("id")}`;
+    return null;
+  }
+
   function postLinks() {
     const out = [];
+    const here = postUrlOf(location.href);
+    if (here) out.push(here);
     for (const a of document.querySelectorAll("a[href]")) {
-      let u;
-      try {
-        u = new URL(a.href, location.href);
-      } catch {
-        continue;
-      }
-      if (!/(^|\.)facebook\.com$/.test(u.hostname)) continue;
-      const m = u.pathname.match(/^\/groups\/([^/]+)\/(?:posts|permalink)\/(\d+)/);
-      if (m) out.push(`https://www.facebook.com/groups/${m[1]}/posts/${m[2]}/`);
-      else if (u.pathname === "/permalink.php" && u.searchParams.get("story_fbid") && u.searchParams.get("id"))
-        out.push(`https://www.facebook.com/permalink.php?story_fbid=${u.searchParams.get("story_fbid")}&id=${u.searchParams.get("id")}`);
+      const l = postUrlOf(a.href);
+      if (l) out.push(l);
     }
     return out;
   }
+
+  /**
+   * O «Ver publicação» do aviso «Partilhado no teu grupo». O Facebook não lhe
+   * põe o link da publicação no href (às vezes é o do anúncio): só ao clicar é
+   * que a página passa para /groups/<grupo>/permalink/<id>.
+   */
+  const VIEW_POST = /^(ver publica[cç][aã]o|view post|ver post)$/i;
+  const viewPostControls = () =>
+    [...document.querySelectorAll('a, [role="link"], [role="button"], span')].filter(
+      (el) => VIEW_POST.test(text(el).trim()) && isVisible(el) && !el.querySelector('a, [role="link"], [role="button"]'),
+    );
 
   // ---- A janela «Partilhar num grupo» ------------------------------------------
 
@@ -637,10 +656,27 @@
     // Os links de publicações que já lá estavam (o anúncio pode ter alguns): só conta um novo.
     const oldLinks = new Set(postLinks());
     const newLink = () => postLinks().find((l) => !oldLinks.has(l)) || null;
+    const oldViews = new Set(viewPostControls());
+    const newView = () => viewPostControls().find((el) => !oldViews.has(el)) || null;
+    // Carrega no «Ver publicação» do aviso e espera que a página mostre a publicação.
+    const openView = async (el) => {
+      click(el);
+      for (let i = 0; i < 20; i++) {
+        await sleep(400);
+        const link = newLink();
+        if (link) return link;
+      }
+      return null;
+    };
     // Depois de confirmado, uns segundos para o aviso com «Ver publicação» aparecer.
     const withLink = async (r) => {
       let link = newLink();
-      for (let i = 0; !link && i < 6; i++) {
+      for (let i = 0; !link && i < 8; i++) {
+        const view = newView();
+        if (view) {
+          link = await openView(view);
+          break;
+        }
         await sleep(500);
         link = newLink();
       }
@@ -671,6 +707,17 @@
       // Apareceu o link da publicação nova: está publicada.
       const link = newLink();
       if (link) return { status: "confirmed", reason: "Publicado (o Facebook mostrou o link da publicação).", stop: false, postUrl: link };
+      // O aviso «Partilhado no teu grupo · Ver publicação»: está publicada; abre-a para guardar o link.
+      const view = newView();
+      if (view) {
+        const viewed = await openView(view);
+        return {
+          status: "confirmed",
+          reason: viewed ? "Publicado (abri «Ver publicação» e guardei o link)." : "Publicado (o Facebook mostrou «Ver publicação»).",
+          stop: false,
+          ...(viewed ? { postUrl: viewed } : {}),
+        };
+      }
       if (closedAt && Date.now() - closedAt > 6000)
         return withLink({
           status: "confirmed",
