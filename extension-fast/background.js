@@ -168,7 +168,7 @@ async function openWork(url) {
 
 /**
  * Garante que a janela do Facebook não está minimizada: uma janela minimizada
- * é abrandada pelo Chrome e a partilha falha a meio. Não lhe dá o foco: pode
+ * é abrandada pelo Chrome e a partilha falha a meio. Nunca lhe dá o foco: pode
  * estar a trabalhar no segundo ecrã enquanto se usa o primeiro (tem só de
  * ficar visível, não tapada por outra janela).
  */
@@ -176,8 +176,12 @@ async function bringToFront() {
   if (!work) return;
   try {
     const win = await chrome.windows.get(work.windowId);
-    if (win.state === "minimized") await chrome.windows.update(work.windowId, { state: "normal" });
-    await chrome.tabs.update(work.tabId, { active: true });
+    if (win.state === "minimized") {
+      // Volta ao tamanho normal mas atrás da janela onde está a trabalhar:
+      // devolve o foco à janela que o tinha (do Chrome ou de outro programa).
+      await chrome.windows.update(work.windowId, { state: "normal", focused: false });
+    }
+    if (!(await chrome.tabs.get(work.tabId)).active) await chrome.tabs.update(work.tabId, { active: true });
   } catch {
     // A janela foi fechada: openWork cria outra.
   }
@@ -249,6 +253,17 @@ async function readPicker({ adUrl }) {
   return { fbUserId: id, groups: Array.isArray(r.groups) ? r.groups : [] };
 }
 
+/** Se depois de «Ver publicação» o separador ficou na publicação do grupo, o link dela. */
+async function groupPostUrl(tabId) {
+  try {
+    const u = new URL((await chrome.tabs.get(tabId)).url || "");
+    const m = u.pathname.match(/^\/groups\/([^/]+)\/(?:posts|permalink)\/(\d+)/);
+    return isFacebookUrl(u.href) && m ? `https://www.facebook.com/groups/${m[1]}/posts/${m[2]}/` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const STATUSES = new Set(["confirmed", "pending", "uncertain", "rate_limited", "failed", "attention"]);
 
 async function share({ adUrl, groupName, groupUrl }) {
@@ -266,6 +281,7 @@ async function share({ adUrl, groupName, groupUrl }) {
     const r = await call(tabId, "shareToGroup", [groupName.trim(), isFacebookUrl(groupUrl || "") ? groupUrl : null]);
     if (r.retry && attempt === 0) continue;
     if (r.error) return { status: "failed", reason: `Não submetido: ${r.error}`, stop: true };
+    if (r.status === "confirmed" && !r.postUrl) r.postUrl = await groupPostUrl(tabId);
     return {
       status: STATUSES.has(r.status) ? r.status : "uncertain",
       reason: String(r.reason || "").slice(0, 1000),
