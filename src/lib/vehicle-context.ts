@@ -1,6 +1,6 @@
 import "server-only";
 import { cache } from "react";
-import { createClient } from "@/lib/supabase/server";
+import { readCurrentProfile } from "@/lib/current-profile";
 import { effectiveVehicleTypes } from "@/lib/permissions";
 import { getSiteVehicleTypes } from "@/lib/site-types-query";
 import { primaryType } from "@/lib/site-types";
@@ -24,18 +24,10 @@ export async function getPublicVehicleType(): Promise<VehicleType> {
  * acesso a mais.
  */
 const getPermittedVehicleTypes = cache(async (): Promise<VehicleType[]> => {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return ["car"];
-  const { data } = await supabase
-    .from("profiles")
-    .select("role,allowed_vehicle_types")
-    .eq("id", user.id)
-    .maybeSingle();
-  if (!data) return ["car"];
-  return effectiveVehicleTypes(data.role, data.allowed_vehicle_types);
+  // A mesma leitura do perfil que o layout e a página já fizeram neste pedido.
+  const { profile } = await readCurrentProfile();
+  if (!profile) return ["car"];
+  return effectiveVehicleTypes(profile.role, profile.allowed_vehicle_types);
 });
 
 /**

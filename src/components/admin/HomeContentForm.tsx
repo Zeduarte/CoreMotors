@@ -284,7 +284,7 @@ export function HomeContentForm({
         </div>
       </Section>
 
-      <div className="sticky bottom-0 md:bottom-[4.75rem] -mx-2 flex items-center justify-between gap-3 border-t border-white/10 bg-ink/90 px-2 py-4 backdrop-blur">
+      <div className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] md:bottom-[4.75rem] -mx-2 flex items-center justify-between gap-3 border-t border-white/10 bg-ink/90 px-2 py-4 backdrop-blur">
         <button type="button" onClick={resetToDefault} className="btn-ghost">
           Repor original
         </button>
