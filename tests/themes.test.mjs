@@ -822,3 +822,27 @@ test("Core3: pesquisa por nome no stock (marca, modelo ou versão), como no Core
   assert.match(readFileSync("src/components/themes/core3/Core3CategoryPage.tsx", "utf8"), /<Core2Stock [^>]*\bsearch\b/);
   assert.match(readFileSync("src/app/(public)/inventario/page.tsx", "utf8"), /<Core2Stock [^>]*card="row" search \/>/);
 });
+
+test("Core3 on phones: the Motas · Moto 4 · Carros capsule sits in the middle of the screen, with room kept for the WhatsApp button", () => {
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const { Core3MobileNav } = loader(nextMocks(React, {
+    "next/navigation": { usePathname: () => "/motas", useSearchParams: () => new URLSearchParams() },
+    "framer-motion": { motion: { span: (p) => React.createElement("span", { className: p.className }) } },
+  }))("src/components/themes/core3/Core3MobileNav.tsx");
+  const three = [
+    { href: "/motas", label: "Motas" },
+    { href: "/moto4", label: "Moto 4" },
+    { href: "/carros", label: "Carros" },
+  ];
+  const html = renderToStaticMarkup(React.createElement(Core3MobileNav, { items: three }));
+  // Colunas iguais dos dois lados (centro), a da direita com o lugar do botão do WhatsApp.
+  assert.match(html, /<nav [^>]*class="[^"]*grid grid-cols-\[minmax\(0,1fr\)_auto_minmax\(4\.25rem,1fr\)\] px-4/);
+  assert.match(html, /<ul class="pointer-events-auto col-start-2 /);
+  assert.doesNotMatch(html, /pr-\[5\.25rem\]/, "já não empurra a cápsula para a esquerda");
+  // Nos telemóveis estreitos as opções encolhem um pouco, para caber ao centro.
+  assert.match(html, /px-4 py-2 text-\[0\.8rem\] max-\[413px\]:px-3 max-\[374px\]:px-2\.5/);
+  // Com duas opções, simplesmente ao centro.
+  const two = renderToStaticMarkup(React.createElement(Core3MobileNav, { items: three.slice(0, 2) }));
+  assert.match(two, /grid grid-cols-\[minmax\(0,1fr\)_auto_minmax\(0,1fr\)\] px-4/);
+});

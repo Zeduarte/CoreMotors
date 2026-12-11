@@ -15,6 +15,15 @@ import { motion } from "framer-motion";
  * de comparação sobem por cima dela, ver core3.css) e reserva esse espaço no
  * fim da página, para não tapar o rodapé.
  */
+/** A cápsula ao centro (colunas iguais dos dois lados). */
+const CENTERED = "grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]";
+/**
+ * O mesmo, com o botão do WhatsApp à direita, à mesma altura (3,5rem de botão
+ * a 1,25rem da margem, e um pouco de folga): a coluna da direita nunca fica
+ * mais estreita do que isso (4,25rem, mais o 1rem de margem do `nav`).
+ */
+const SIDE_FAB = "grid-cols-[minmax(0,1fr)_auto_minmax(4.25rem,1fr)]";
+
 export function Core3MobileNav({
   items,
   everywhere = false,
@@ -68,12 +77,15 @@ export function Core3MobileNav({
   return (
     // Uma cápsula flutuante, com o vidro e a sombra do cabeçalho; o `nav` de
     // fora não apanha cliques (só a cápsula), para não tapar a página dos lados.
+    // Ao centro do ecrã: as duas colunas dos lados são iguais; a da direita
+    // guarda pelo menos o lugar do botão do WhatsApp, por isso só num ecrã
+    // muito estreito a cápsula se desvia (o mínimo) para a esquerda.
     <nav
       ref={bar}
       aria-label="Categorias"
-      className={`pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:hidden ${items.length > 2 ? "pr-[5.25rem]" : ""}`}
+      className={`pointer-events-none fixed inset-x-0 bottom-0 z-40 grid ${items.length > 2 ? SIDE_FAB : CENTERED} px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:hidden`}
     >
-      <ul className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-white/[0.08] bg-ink-soft/75 p-1 shadow-lg shadow-black/30 backdrop-blur-xl">
+      <ul className="pointer-events-auto col-start-2 flex items-center gap-0.5 rounded-full border border-white/[0.08] bg-ink-soft/75 p-1 shadow-lg shadow-black/30 backdrop-blur-xl">
         {items.map((c) => {
           const active = c.tipo
             ? tipos.length > 0 && tipos.every((t) => c.tipo!.includes(t))
@@ -83,7 +95,7 @@ export function Core3MobileNav({
               <Link
                 href={c.href}
                 aria-current={active ? "page" : undefined}
-                className={`relative block rounded-full ${compact ? "px-2.5 py-2 text-[0.75rem]" : "px-4 py-2 text-[0.8rem]"} font-semibold transition-colors duration-300 ${
+                className={`relative block rounded-full ${compact ? "px-2.5 py-2 text-[0.75rem]" : "px-4 py-2 text-[0.8rem] max-[413px]:px-3 max-[374px]:px-2.5"} font-semibold transition-colors duration-300 ${
                   active ? "text-ink" : "text-paper/70 active:text-paper"
                 }`}
               >
