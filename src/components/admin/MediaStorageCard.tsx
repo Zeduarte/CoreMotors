@@ -56,7 +56,7 @@ export function MediaStorageCard({ initial }: { initial: MediaStorageStatus }) {
         list.push({
           label: "Carregar fotos a partir do backoffice (CORS)",
           ok,
-          hint: ok ? undefined : "Falta a regra CORS no bucket (Settings → CORS Policy). Veja o guia, passo 2.",
+          hint: ok ? undefined : `Falta a regra CORS no bucket para ${window.location.origin} (Settings → CORS Policy). Veja o guia, passo 2.`,
         });
       }
       setChecks(list);
