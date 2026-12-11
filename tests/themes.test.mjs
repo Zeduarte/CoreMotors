@@ -782,3 +782,43 @@ test("Core3 bottom switcher: shown on /motas, /moto4, /carros (and their pages),
   assert.match(html("/moto4"), /href="\/moto4" aria-current="page"/);
   assert.doesNotMatch(html("/moto4"), /href="\/motas" aria-current/);
 });
+
+test("Core3: pesquisa por nome no stock (marca, modelo ou versão), como no Core; o Core2 fica sem ela", () => {
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const render = (qs, props) => {
+    const { Core2Stock } = loader(nextMocks(React, {
+      "next/navigation": { useSearchParams: () => new URLSearchParams(qs) },
+      "@/components/vehicle/VehicleCard": {
+        VehicleCard: ({ vehicle }) => React.createElement("article", { "data-card": vehicle.slug }),
+      },
+    }))("src/components/themes/core2/Core2Stock.tsx");
+    return flat(renderToStaticMarkup(React.createElement(Core2Stock, props)));
+  };
+  const both = { vehicles: withPhotos(stockFixture()), siteTypes: ["car", "motorcycle"] };
+
+  // ?q=yamaha (o endereço do Core): só as Yamaha, com a caixa preenchida.
+  const html = render("q=yamaha", { ...both, search: true });
+  const boxes = [...html.matchAll(/<input type="search"[^>]*>/g)].map((m) => m[0]);
+  assert.equal(boxes.length, 2, "uma no cartão da Marca/Modelo (telemóvel) e outra por cima da lista (computador)");
+  for (const box of boxes) {
+    assert.match(box, /value="yamaha"/);
+    assert.match(box, /placeholder="Pesquisar marca, modelo ou versão…"/);
+    assert.match(box, /aria-label="Pesquisar viaturas"/);
+  }
+  const quick = html.match(/<div class="mb-4 space-y-4 [^"]*lg:hidden">([\s\S]*?)<\/div>/)?.[1] ?? "";
+  assert.ok(quick.indexOf('type="search"') >= 0 && quick.indexOf('type="search"') < quick.indexOf(">Marca<"), "no telemóvel, antes da Marca");
+  assert.match(html, /<div class="mb-4 hidden lg:block"><input type="search"/);
+  assert.deepEqual([...html.matchAll(/data-card="([^"]+)"/g)].map((m) => m[1]).filter((s, i, a) => a.indexOf(s) === i), ["tenere", "yfz"]);
+  assert.match(html, />2 veículos encontrados</);
+  assert.match(html, /aria-label="Tirar o filtro «yamaha»"/);
+
+  // Sem pesquisa no endereço: a caixa vazia e tudo à vista.
+  assert.match(render("", { ...both, search: true }), /<input type="search"[^>]*value=""/);
+  // O Core2 não a pediu: fica como estava.
+  assert.doesNotMatch(render("q=yamaha", both), /type="search"/);
+
+  // As páginas do Core3 (Motas, Moto 4, Carros e o Stock) ligam-na.
+  assert.match(readFileSync("src/components/themes/core3/Core3CategoryPage.tsx", "utf8"), /<Core2Stock [^>]*\bsearch\b/);
+  assert.match(readFileSync("src/app/(public)/inventario/page.tsx", "utf8"), /<Core2Stock [^>]*card="row" search \/>/);
+});
