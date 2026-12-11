@@ -185,7 +185,10 @@ with m(migracao, aplicada) as (values
     has_table_privilege('authenticated', 'public.leads', 'SELECT')
     and has_table_privilege('service_role', 'public.cars', 'SELECT')
     and has_column_privilege('authenticated', 'public.cars', 'price', 'SELECT')),
-  -- (A 0060 é das Partilhas Fast e só existe na versão do site que as tem.)
+  ('0060_partilhas_fast',
+    to_regclass('public.fb_fast_accounts') is not null
+    and to_regclass('public.fb_fast_runs') is not null
+    and to_regprocedure('public.fb_fast_claim(uuid,text,jsonb)') is not null),
   ('0061_iuc_inspecao',
     exists (select 1 from information_schema.columns
             where table_schema = 'public' and table_name = 'cars' and column_name = 'iuc_due')

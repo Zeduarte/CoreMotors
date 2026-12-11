@@ -382,28 +382,11 @@ await test("site de um só tipo: o backoffice não fala do outro (sem avisos de 
   assert.match(readFileSync(f,"utf8"),/\["car", "motorcycle"\] as const\)\.filter\(\(t\) => types\.includes\(t\)\)/,f);
  }
  assert.match(readFileSync("src/components/admin/OlxPanel.tsx","utf8"),/getAllowedVehicleTypes\(\)/);
- // Partilhas: viaturas e anúncios só desses tipos; «Carro/Mota» só num site com os dois.
- const shares=readFileSync("src/lib/fb-shares-queries.ts","utf8");
- assert.match(shares,/\.in\("vehicle_type", vehicleTypes\)/);
- assert.match(shares,/filter\(\(a\) => vehicleTypes\.includes\(a\.vehicle_type \?\? "car"\)\)/);
- assert.match(readFileSync("src/components/admin/SharesPanel.tsx","utf8"),/\{vehicleTypes\.length > 1 \? \(\s*<div>\s*<label className="field-label" htmlFor="ad-type">/);
+ // Partilhas (Fast): anúncios só desses tipos; «Carro/Mota» só num site com os dois.
+ assert.match(readFileSync("src/app/admin/(dashboard)/partilhas/fast/page.tsx","utf8"),/getAllowedVehicleTypes\(\)[\s\S]*vehicleTypes=\{vehicleTypes\}/);
+ assert.match(readFileSync("src/components/admin/FastSharesPanel.tsx","utf8"),/\{types\.length > 1 && \(\s*<div\s+role="radiogroup"/);
  // Página inicial: «Imagem e textos do topo» (carro ou mota) só num site com os dois.
  assert.match(readFileSync("src/components/admin/HomeContentForm.tsx","utf8"),/\{siteTypes\.length > 1 && \(\s*<Field label="Imagem e textos do topo">/);
-});
-
-await test("Partilhas: as categorias sugeridas são do que o site vende",()=>{
- const noop=async()=>({ok:true});
- const {categoryTemplates}=createLoader({
-  "@/lib/actions/fb-discovery":{createSchedule:noop,deleteCategory:noop,deleteSchedule:noop,saveCategory:noop,setScheduleEnabled:noop},
- })("src/components/admin/CategoriesSchedules.tsx");
- const names=t=>categoryTemplates(t).map(c=>c.name);
- assert.deepEqual(names(["car","motorcycle"]),["Automóveis","Motas","Peças","Vendas em geral"]);
- assert.deepEqual(names(["car"]),["Automóveis","Peças","Vendas em geral"]);
- assert.deepEqual(names(["motorcycle"]),["Motas","Peças","Vendas em geral"]);
- const parts=t=>categoryTemplates(t).find(c=>c.name==="Peças").keywords;
- assert.equal(parts(["car","motorcycle"]),"peças auto, peças motas, desmanche, acessórios auto");
- assert.doesNotMatch(parts(["car"]),/mota/);
- assert.doesNotMatch(parts(["motorcycle"]),/auto/);
 });
 
 await test("the backoffice has no carros/motas switch any more",()=>{

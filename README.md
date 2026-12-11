@@ -242,25 +242,25 @@ Para ligar números de **outras empresas** (e não só os da empresa dona da app
 
 `WHATSAPP_PHONE_NUMBER_ID` e `WHATSAPP_ACCESS_TOKEN` passam a ser opcionais: só são usados quando não há nenhum número ligado no backoffice, por isso um site que já funcionava com eles não pára no deploy.
 
-## Partilhas no Facebook — migração 0052
+## Partilhas no Facebook — migração 0060
 
-Separador **Partilhas** (`/admin/partilhas`): cada utilizador partilha os seus
-anúncios do Facebook Marketplace nos grupos, grupo a grupo, a partir do próprio
-Chrome. Cada utilizador tem as suas contas do Facebook (um separador por conta,
-com o nome que escolher), cada conta tem a sua lista de grupos, e o histórico
-impede partilhar o mesmo anúncio duas vezes no mesmo grupo. Só o próprio vê as
-suas contas e o seu histórico (RLS, nem o administrador).
+Separador **Partilhas** (`/admin/partilhas/fast`): cada utilizador partilha os
+seus anúncios do Facebook Marketplace nos grupos, grupo a grupo, a partir do
+próprio Chrome, com várias contas do Facebook (cada uma com os seus anúncios,
+grupos, execuções e horários). Só o próprio vê as suas contas (RLS).
 
-1. Corra `supabase/migrations/0052_facebook_shares.sql` no SQL Editor.
+1. Corra as migrações até à `supabase/migrations/0060_partilhas_fast.sql`.
 2. A permissão `partilhas` fica nos acessos por defeito de chefes e vendedores;
    quem tem acessos personalizados recebe-a em **Utilizadores**.
-3. Cada utilizador instala a extensão do Chrome a partir do próprio separador
-   (o ZIP é gerado de `extension/` no `predev`/`prebuild`) e autoriza o site no
-   ícone dela. Ver [extension/README.md](extension/README.md).
+3. Cada utilizador instala a extensão «CoreMotors Partilhas Fast» a partir do
+   separador (o ZIP é gerado de `extension-fast/` no `predev`/`prebuild`) e
+   autoriza o site no ícone dela. Ver
+   [extension-fast/README.md](extension-fast/README.md).
 
 Os cliques no Facebook são feitos pela extensão no browser de cada um: o
 servidor nunca recebe palavras-passe nem sessões. A página tem de ficar aberta
-enquanto publica.
+enquanto publica. As tabelas do modo antigo (0052, 0056, 0058) ficam na base de
+dados mas já não são usadas.
 
 ## Conector do Claude (MCP)
 
