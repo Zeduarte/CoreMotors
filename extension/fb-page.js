@@ -263,6 +263,21 @@
     });
   }
 
+  /**
+   * As pesquisas a tentar na janela «Partilhar num grupo»: o nome como está, sem
+   * emojis nem símbolos, as primeiras 4 e 2 palavras, e a palavra mais longa.
+   */
+  function searchQueries(name) {
+    const plain = String(name || "")
+      .replace(/[^\p{L}\p{N}\s&'-]/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const words = plain.split(" ").filter((w) => w.length > 1);
+    const longest = [...words].sort((a, b) => b.length - a.length)[0] || "";
+    const out = [String(name || "").trim(), plain, words.slice(0, 4).join(" "), words.slice(0, 2).join(" "), longest.length >= 5 ? longest : ""];
+    return [...new Set(out.filter((q) => q.length >= 3))].slice(0, 5);
+  }
+
   /** Id do grupo no endereço (/groups/<id>/), para escolher o grupo certo entre nomes repetidos. */
   function groupKeyOf(url) {
     try {
@@ -309,7 +324,10 @@
         for (const option of [el.getAttribute("aria-label") || "", ...lines]) {
           const ok = key(option);
           if (!ok) continue;
-          const s = ok === k ? 3 : ok.length >= 8 && (ok.startsWith(k) || k.startsWith(ok)) ? 2 : 0;
+          // Parcial só quando o Facebook cortou o nome («Carros usados Po…»): nunca
+          // um grupo com mais palavras («Carros usados Lisboa» por «Carros usados»).
+          const cut = /(…|\.\.\.)\s*$/.test(option.trim());
+          const s = ok === k ? 3 : ok.length >= 8 && k.startsWith(ok) && (cut || ok.length >= k.length - 2) ? 2 : 0;
           if (s > score) score = s;
           if (s === 3 && option.replace(/\s+/g, " ").trim() === wanted.replace(/\s+/g, " ").trim()) caseExact = true;
         }
@@ -412,12 +430,15 @@
 
     // A lista da janela (só as linhas que são grupos) e o aviso «nenhum grupo».
     const pickerDialog = () => (search.isConnected && search.closest('[role="dialog"]')) || topDialog();
+    // Na janela mais recente do Facebook as linhas nem sempre têm o link do grupo:
+    // nesse caso contam as linhas com nome (sem o campo de pesquisa).
     const groupRows = () => {
       const d = pickerDialog();
       if (!d) return [];
-      return [...d.querySelectorAll('[role="listitem"],[role="option"],[role="row"]')].filter(
-        (r) => isVisible(r) && r.querySelector('a[href*="/groups/"]'),
-      );
+      const rows = [...d.querySelectorAll('[role="listitem"],[role="option"],[role="row"]')].filter(isVisible);
+      const linked = rows.filter((r) => r.querySelector('a[href*="/groups/"]'));
+      if (linked.length) return linked;
+      return rows.filter((r) => !r.querySelector("input,[role='combobox'],[role='searchbox']") && firstLine(r).length >= 2);
     };
     const noMatch = () => /nenhum grupo corresponde|no groups match|no groups found|no results|nothing found|sem resultados/i.test(text(pickerDialog() || document.body));
     const snapshot = () => groupRows().map((r) => firstLine(r)).join("|");
@@ -426,11 +447,14 @@
     await waitFor(() => groupRows().length > 0, 15000);
     await sleep(600);
 
-    const queries = [groupName];
-    const short = groupName.replace(/[^\p{L}\p{N}\s&-]/gu, " ").replace(/\s+/g, " ").trim().split(" ").slice(0, 4).join(" ");
-    if (short && short !== groupName) queries.push(short);
+    // A pesquisa do Facebook falha muitas vezes com o nome completo (emojis, «✔️»,
+    // «|», «&»…): tenta várias formas, da mais exata para a mais curta.
+    const queries = searchQueries(groupName);
     let result = null;
+    let shown = []; // o que a janela mostrou na última pesquisa (para o motivo, se falhar)
     for (const q of queries) {
+      clearField(search);
+      await sleep(250);
       const before = snapshot();
       typeInto(search, q);
       // Espera a lista reagir à pesquisa (mudou, ou «nenhum grupo»).
@@ -438,6 +462,7 @@
       await sleep(600);
       result = await waitFor(() => findGroupResult(groupName, wantedKey), 6000, 400);
       if (result && result.el) break;
+      shown = noMatch() ? [] : groupRows().map((r) => firstLine(r)).filter(Boolean).slice(0, 5);
     }
 
     // Último recurso, pelo id: lista completa, a descer até o encontrar
@@ -473,7 +498,13 @@
     if (!(result && result.el))
       return {
         status: "failed",
-        reason: `Não encontrei o grupo «${groupName}» na escolha do Facebook${wantedKey ? " (procurei pelo nome e pelo id na lista completa)" : ""}. Pode ter saído do grupo ou o grupo não permitir partilhas; volte a ler os grupos desta conta. Não foi submetido; a fila segue para o próximo.`,
+        reason: `Não encontrei o grupo «${groupName}» na escolha do Facebook (pesquisei por ${queries
+          .map((q) => `«${q}»`)
+          .join(", ")}${wantedKey ? " e pelo id na lista completa" : ""}). ${
+          shown.length
+            ? `A janela mostrou: ${shown.map((n) => `«${n.slice(0, 60)}»`).join(", ")}.`
+            : "A janela não mostrou nenhum grupo: o Facebook não deixa partilhar neste grupo com esta conta (só administradores publicam, não aceita partilhas, ou a adesão ainda está pendente)."
+        } Não foi submetido; a fila segue para o próximo.`,
         stop: false,
       };
     click(result.el);
@@ -709,5 +740,5 @@
     return { status: "failed", reason: "Carreguei em Aderir, mas não vi o resultado. Veja o grupo no Facebook.", stop: false };
   }
 
-  window.__cmPartilhas = { scanGroups, shareToGroup, scanSearch, joinFromSearch };
+  window.__cmPartilhas = { scanGroups, shareToGroup, scanSearch, joinFromSearch, searchQueries };
 })();
