@@ -621,6 +621,15 @@ export async function applyOps(sb: Sb, ops: FastOp[]): Promise<void> {
       });
     } else if (op.kind === "delete") {
       res = await sb.from(op.table).delete().in("id", op.ids);
+      if (!res.error) {
+        // Sem permissão o Supabase não dá erro: só não apaga. Confirma que já lá não estão.
+        const left = await sb.from(op.table).select("id").in("id", op.ids);
+        if (left.error) res = left;
+        else if (left.data?.length)
+          throw new FastDbError(
+            "O servidor não deixou apagar (falta a permissão do separador Partilhas nesta conta?). Nada foi apagado.",
+          );
+      }
     } else {
       res = await sb
         .from("fb_fast_groups")

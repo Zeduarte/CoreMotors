@@ -870,6 +870,18 @@ export function FastSharesPanel({
     toast.success(`Execução ${run.number} apagada do histórico.`);
   }
 
+  function deleteProfile(id: string) {
+    const profile = profileOf(state, id);
+    if (job || !profile) return;
+    if (activeWorker(workers[id])) {
+      toast.error(
+        "Esta conta está a trabalhar noutro Chrome. Espere que acabe.",
+      );
+      return;
+    }
+    confirmRemoveProfile(state, setState, profile, ext.state === "ready");
+  }
+
   function startOver(adId: string) {
     if (job) return;
     setState((s) => archiveRun(s, adId, new Date()));
@@ -1152,6 +1164,7 @@ export function FastSharesPanel({
         onSelect={selectProfile}
         onAdd={() => setAccountEdit("new")}
         onEdit={(id) => setAccountEdit(id)}
+        onDelete={deleteProfile}
       />
 
       <OverviewPanel data={ov} />
@@ -1236,6 +1249,68 @@ export function FastSharesPanel({
   );
 }
 
+/** Pergunta e apaga a conta, os anúncios, as execuções, os horários e o login guardado na extensão. */
+function confirmRemoveProfile(
+  state: FastState,
+  setState: SetState,
+  profile: FastProfile,
+  extReady: boolean,
+): boolean {
+  const ads = state.ads.filter((a) => a.profileId === profile.id).length;
+  if (
+    !window.confirm(
+      `Apagar a conta «${profile.label}», ${ads === 1 ? "o anúncio dela" : `os ${ads} anúncios dela`}, as execuções e os horários? Não dá para desfazer.`,
+    )
+  )
+    return false;
+  if (extReady)
+    void fastForgetLogin(profile.id, profile.fbUserId).catch(() => {});
+  setState((s) => removeProfile(s, profile.id));
+  toast.success(`Conta «${profile.label}» apagada.`);
+  return true;
+}
+
+function TrashIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="h-4 w-4"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
+    </svg>
+  );
+}
+
+/** Pergunta e apaga o anúncio, as execuções e os horários dele. */
+function confirmRemoveAd(setState: SetState, ad: FastAd) {
+  if (
+    !window.confirm(
+      `Apagar o anúncio «${ad.name}», as execuções e os horários dele? Não dá para desfazer.`,
+    )
+  )
+    return;
+  setState((s) => {
+    const runs = { ...s.runs };
+    delete runs[ad.id];
+    const ads = s.ads.filter((a) => a.id !== ad.id);
+    return {
+      ...s,
+      ads,
+      runs,
+      history: s.history.filter((r) => r.adId !== ad.id),
+      selectedAdId: ads.find((a) => a.profileId === ad.profileId)?.id ?? null,
+      schedules: s.schedules.filter((x) => x.adId !== ad.id),
+    };
+  });
+  toast.success(`Anúncio «${ad.name}» apagado.`);
+}
+
 // ---------------------------------------------------------------------------
 // Contas do Facebook
 // ---------------------------------------------------------------------------
@@ -1251,6 +1326,7 @@ function AccountsBar({
   onSelect,
   onAdd,
   onEdit,
+  onDelete,
 }: {
   state: FastState;
   ext: ExtState;
@@ -1262,6 +1338,7 @@ function AccountsBar({
   onSelect: (id: string) => void;
   onAdd: () => void;
   onEdit: (id: string) => void;
+  onDelete: (id: string) => void;
 }) {
   const live = ext.state === "ready" ? ext.fbUserId : null;
   return (
@@ -1350,6 +1427,18 @@ function AccountsBar({
                   className="border-l border-white/10 px-3 text-paper/50 hover:bg-white/5 hover:text-paper disabled:opacity-50"
                 >
                   ⚙
+                </button>
+              )}
+              {active && (
+                <button
+                  type="button"
+                  title="Apagar esta conta"
+                  aria-label={`Apagar a conta ${p.label}`}
+                  disabled={busy || !!w}
+                  onClick={() => onDelete(p.id)}
+                  className="border-l border-white/10 px-2.5 text-paper/45 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-50"
+                >
+                  <TrashIcon />
                 </button>
               )}
             </div>
@@ -1473,18 +1562,8 @@ function AccountDialog({
   }
 
   function remove() {
-    if (!profile) return;
-    const ads = state.ads.filter((a) => a.profileId === profile.id).length;
-    if (
-      !window.confirm(
-        `Apagar a conta «${profile.label}», os ${ads} anúncio(s) dela, as execuções e os horários? Não dá para desfazer.`,
-      )
-    )
+    if (!profile || !confirmRemoveProfile(state, setState, profile, extReady))
       return;
-    if (extReady)
-      void fastForgetLogin(profile.id, profile.fbUserId).catch(() => {});
-    setState((s) => removeProfile(s, profile.id));
-    toast.success("Conta apagada.");
     onSaved();
     onClose();
   }
@@ -1654,30 +1733,46 @@ function AdsView({
           const active = a.id === state.selectedAdId;
           const st = adStats(state, a, account);
           return (
-            <button
+            <div
               key={a.id}
-              role="tab"
-              type="button"
-              aria-selected={active}
-              disabled={busy && !active}
-              onClick={() => setState((s) => ({ ...s, selectedAdId: a.id }))}
-              className={`flex shrink-0 items-center gap-2 rounded-2xl border px-3.5 py-2 text-left transition-colors disabled:opacity-50 ${
+              className={`flex shrink-0 items-stretch overflow-hidden rounded-2xl border transition-colors ${
                 active
                   ? "border-accent/60 bg-accent/10 text-paper"
                   : "border-white/10 text-paper/60 hover:border-white/20 hover:text-paper"
               }`}
             >
-              <TypeIcon type={a.type} />
-              <span className="max-w-[12rem] truncate text-sm font-medium">
-                {a.name}
-              </span>
-              <span
-                className="rounded-full bg-white/10 px-1.5 text-xs tabular-nums"
-                title="Grupos onde já foi publicado"
+              <button
+                role="tab"
+                type="button"
+                aria-selected={active}
+                disabled={busy && !active}
+                onClick={() => setState((s) => ({ ...s, selectedAdId: a.id }))}
+                className="flex items-center gap-2 px-3.5 py-2 text-left disabled:opacity-50"
               >
-                {st.reached}
-              </span>
-            </button>
+                <TypeIcon type={a.type} />
+                <span className="max-w-[12rem] truncate text-sm font-medium">
+                  {a.name}
+                </span>
+                <span
+                  className="rounded-full bg-white/10 px-1.5 text-xs tabular-nums"
+                  title="Grupos onde já foi publicado"
+                >
+                  {st.reached}
+                </span>
+              </button>
+              {active && (
+                <button
+                  type="button"
+                  title="Apagar este anúncio"
+                  aria-label={`Apagar o anúncio ${a.name}`}
+                  disabled={busy}
+                  onClick={() => confirmRemoveAd(setState, a)}
+                  className="border-l border-white/10 px-2.5 text-paper/45 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-50"
+                >
+                  <TrashIcon />
+                </button>
+              )}
+            </div>
           );
         })}
         <button
@@ -1878,26 +1973,7 @@ function AdTab({
     }));
 
   function remove() {
-    if (busy) return;
-    if (
-      !window.confirm(
-        `Apagar o anúncio «${ad.name}», as execuções e os horários dele? Não dá para desfazer.`,
-      )
-    )
-      return;
-    setState((s) => {
-      const runs = { ...s.runs };
-      delete runs[ad.id];
-      const ads = s.ads.filter((a) => a.id !== ad.id);
-      return {
-        ...s,
-        ads,
-        runs,
-        history: s.history.filter((r) => r.adId !== ad.id),
-        selectedAdId: ads.find((a) => a.profileId === ad.profileId)?.id ?? null,
-        schedules: s.schedules.filter((x) => x.adId !== ad.id),
-      };
-    });
+    if (!busy) confirmRemoveAd(setState, ad);
   }
 
   return (
@@ -1927,10 +2003,11 @@ function AdTab({
           </div>
           <button
             type="button"
-            className="text-xs text-paper/40 hover:text-rose-300"
+            className="btn-ghost flex items-center gap-1.5 text-sm text-rose-300 hover:text-rose-200 disabled:opacity-50"
             onClick={remove}
             disabled={busy}
           >
+            <TrashIcon />
             Apagar anúncio
           </button>
         </div>
