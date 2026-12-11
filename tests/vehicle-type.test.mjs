@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { createRequire } from "node:module";
 import ts from "typescript";
+import { createLoader } from "./support/load-ts.mjs";
 const require = createRequire(import.meta.url);
 const rows = [];
 const leadRows = [];
@@ -211,18 +212,22 @@ await test("one site: cars and motorcycles together in every public list and in 
  assert.deepEqual(ids(await getAdminCars()),[bike.id,car.id].sort());
  assert.deepEqual((await getAdminCars("motas")).map(v=>v.id),[bike.id]);
  assert.equal((await getAdminCarById(bike.id)).id,bike.id);
- // Site só de carros: a ficha de uma mota não abre no site; no backoffice
- // continua (para acabar vendas e retirar anúncios), mas já não se criam motas.
+ // Site só de carros: nada de motas, nem no site nem no backoffice (a ficha
+ // da mota não abre em nenhum dos dois, e `?tipo=motas` não as mostra).
  siteTypes=["car"];
  assert.equal(await getVehicleBySlug(bike.slug),undefined);
- assert.deepEqual(ids(await getAdminCars()),[bike.id,car.id].sort());
- assert.equal((await getAdminCarById(bike.id)).id,bike.id);
- const {getActiveVehicleTypes}=load("src/lib/vehicle-context.ts");
+ assert.deepEqual(ids(await getAdminCars()),[car.id]);
+ assert.deepEqual(ids(await getAdminCars("motas")),[car.id]);
+ assert.equal(await getAdminCarById(bike.id),null);
+ const {getActiveVehicleTypes,getAllowedVehicleTypes}=load("src/lib/vehicle-context.ts");
+ assert.deepEqual(await getAllowedVehicleTypes(),["car"]);
  assert.deepEqual(await getActiveVehicleTypes(),["car"]);
  bike.status=car.status="sold";
  assert.deepEqual((await getSoldVehicles()).map(v=>v.id),[car.id]);
+ // Nada se apaga: de volta a «Carros e motas», as motas voltam a aparecer.
  siteTypes=["car","motorcycle"];
  assert.deepEqual(ids(await getSoldVehicles()),[bike.id,car.id].sort());
+ assert.deepEqual(ids(await getAdminCars()),[bike.id,car.id].sort());
 });
 // Para onde a rota do mundo manda: o `Location` (destinos com pesquisa) ou a
 // página mínima que segue sozinha (destinos sem pesquisa — no Netlify, um
@@ -347,7 +352,58 @@ await test("per-user vehicle access limits what the single backoffice shows",asy
  assert.deepEqual(await getAdminVehicleTypes("motas"),["motorcycle"]);
  assert.deepEqual(await getAdminVehicleTypes("outra-coisa"),["car","motorcycle"]);
 
+ // O tipo de site manda por cima das permissões: num site só de motas, o
+ // admin só vê motas; um vendedor só de carros não vê viatura nenhuma.
+ siteTypes=["motorcycle"];
  profile={id:"staff-test",role:"admin",allowed_vehicle_types:null};
+ assert.deepEqual(await getAdminVehicleTypes(),["motorcycle"]);
+ assert.deepEqual(await getAdminVehicleTypes("carros"),["motorcycle"]);
+ profile={id:"staff-test",role:"vendedor",allowed_vehicle_types:["car"]};
+ assert.deepEqual(await getAdminVehicleTypes(),[]);
+ siteTypes=["car","motorcycle"];
+
+ profile={id:"staff-test",role:"admin",allowed_vehicle_types:null};
+});
+
+await test("site de um só tipo: o backoffice não fala do outro (sem avisos de «Só carros»)",()=>{
+ assert.equal(existsSync(resolve("src/components/admin/SiteTypeNotice.tsx")),false);
+ const files=dir=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(`${dir}/${e.name}`):/\.tsx?$/.test(e.name)?[`${dir}/${e.name}`]:[]);
+ for(const f of files("src")){
+  const src=readFileSync(f,"utf8");
+  assert.doesNotMatch(src,/SiteTypeNotice|continuam aqui para acabar/,f);
+ }
+ // Utilizadores: a escolha «Carros e motas · Só carros · Só motas» só num site com os dois
+ // (o que estava gravado mantém-se ao guardar).
+ const users=readFileSync("src/components/admin/UsersManager.tsx","utf8");
+ assert.match(users,/siteTypes\.length > 1 &&/);
+ assert.match(readFileSync("src/app/admin/(dashboard)/utilizadores/page.tsx","utf8"),/siteTypes=\{siteTypes\}/);
+ // OLX: categorias só dos tipos que o backoffice mostra.
+ for(const f of ["src/components/admin/OlxDefaultCategories.tsx","src/components/admin/OlxActions.tsx"]){
+  assert.match(readFileSync(f,"utf8"),/\["car", "motorcycle"\] as const\)\.filter\(\(t\) => types\.includes\(t\)\)/,f);
+ }
+ assert.match(readFileSync("src/components/admin/OlxPanel.tsx","utf8"),/getAllowedVehicleTypes\(\)/);
+ // Partilhas: viaturas e anúncios só desses tipos; «Carro/Mota» só num site com os dois.
+ const shares=readFileSync("src/lib/fb-shares-queries.ts","utf8");
+ assert.match(shares,/\.in\("vehicle_type", vehicleTypes\)/);
+ assert.match(shares,/filter\(\(a\) => vehicleTypes\.includes\(a\.vehicle_type \?\? "car"\)\)/);
+ assert.match(readFileSync("src/components/admin/SharesPanel.tsx","utf8"),/\{vehicleTypes\.length > 1 \? \(\s*<div>\s*<label className="field-label" htmlFor="ad-type">/);
+ // Página inicial: «Imagem e textos do topo» (carro ou mota) só num site com os dois.
+ assert.match(readFileSync("src/components/admin/HomeContentForm.tsx","utf8"),/\{siteTypes\.length > 1 && \(\s*<Field label="Imagem e textos do topo">/);
+});
+
+await test("Partilhas: as categorias sugeridas são do que o site vende",()=>{
+ const noop=async()=>({ok:true});
+ const {categoryTemplates}=createLoader({
+  "@/lib/actions/fb-discovery":{createSchedule:noop,deleteCategory:noop,deleteSchedule:noop,saveCategory:noop,setScheduleEnabled:noop},
+ })("src/components/admin/CategoriesSchedules.tsx");
+ const names=t=>categoryTemplates(t).map(c=>c.name);
+ assert.deepEqual(names(["car","motorcycle"]),["Automóveis","Motas","Peças","Vendas em geral"]);
+ assert.deepEqual(names(["car"]),["Automóveis","Peças","Vendas em geral"]);
+ assert.deepEqual(names(["motorcycle"]),["Motas","Peças","Vendas em geral"]);
+ const parts=t=>categoryTemplates(t).find(c=>c.name==="Peças").keywords;
+ assert.equal(parts(["car","motorcycle"]),"peças auto, peças motas, desmanche, acessórios auto");
+ assert.doesNotMatch(parts(["car"]),/mota/);
+ assert.doesNotMatch(parts(["motorcycle"]),/auto/);
 });
 
 await test("the backoffice has no carros/motas switch any more",()=>{

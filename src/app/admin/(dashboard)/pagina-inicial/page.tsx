@@ -1,7 +1,7 @@
 import { ShowroomForm } from "@/components/admin/ShowroomForm";
 import { getShowroomContent } from "@/lib/showroom-queries";
 import Link from "next/link";
-import { getHomeContent } from "@/lib/queries";
+import { getHomeContent, getSiteVehicleTypes } from "@/lib/queries";
 import { requireSection } from "@/lib/guard";
 import { HomeContentForm } from "@/components/admin/HomeContentForm";
 
@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 export default async function HomeContentPage() {
   await requireSection("pagina-inicial");
-  const content = await getHomeContent();
+  const [content, siteTypes] = await Promise.all([getHomeContent(), getSiteVehicleTypes()]);
 
   return (
     <>
@@ -26,7 +26,7 @@ export default async function HomeContentPage() {
         </Link>
       </div>
 
-      <HomeContentForm initial={content} />
+      <HomeContentForm initial={content} siteTypes={siteTypes} />
       <ShowroomForm
         initial={await getShowroomContent()}
         googleKey={googleKeyStatus(process.env.GOOGLE_PLACES_API_KEY)}

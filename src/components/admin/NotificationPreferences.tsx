@@ -2,6 +2,7 @@ import { ActionForm } from "@/components/admin/ActionForm";
 import { saveMyNotificationPreferences } from "@/lib/actions/notifications";
 import { eventsForProfile, PERSONAL_GROUP_LABEL } from "@/lib/notification-events";
 import { effectiveSections, effectiveVehicleTypes, SECTIONS } from "@/lib/permissions";
+import { getSiteVehicleTypes } from "@/lib/site-types-query";
 import { normalizeWhatsApp } from "@/lib/phone";
 import { createClient } from "@/lib/supabase/server";
 import type { ProfileRow } from "@/lib/supabase/database.types";
@@ -36,7 +37,9 @@ export async function NotificationPreferences({ me }: { me: ProfileRow }) {
 
   const chosen = new Map((prefs ?? []).map((p) => [p.event, p.enabled]));
   const hasPhone = /^\d{9,15}$/.test(me.phone ? normalizeWhatsApp(me.phone) : "");
-  const types = effectiveVehicleTypes(me.role, me.allowed_vehicle_types);
+  // Os tipos desta pessoa que o site vende (num site só de carros, só carros).
+  const siteTypes = await getSiteVehicleTypes();
+  const types = effectiveVehicleTypes(me.role, me.allowed_vehicle_types).filter((t) => siteTypes.includes(t));
   const tipos = types.length > 1 ? "carros e motas" : types[0] === "motorcycle" ? "motas" : "carros";
   const groups = [
     ...SECTIONS.map((s) => ({ key: s.key as string, label: s.label, events: events.filter((e) => e.section === s.key) })),

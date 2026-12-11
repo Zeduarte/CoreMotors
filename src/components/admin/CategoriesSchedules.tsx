@@ -11,6 +11,7 @@ import {
 import { describeSchedule, JOIN_RECOMMENDED_PER_DAY, WEEKDAY_SHORT } from "@/lib/fb-discovery";
 import { normalizeName } from "@/lib/fb-shares";
 import type { FbAccountRow, FbCategoryRow, FbScheduleKind, FbScheduleRow, FbShareAdRow } from "@/lib/supabase/database.types";
+import type { VehicleType } from "@/lib/vehicle-categories";
 
 /** O máximo de grupos num horário (limite da coluna na base de dados), não um limite diário. */
 const SCHEDULE_MAX_COUNT = 100;
@@ -27,6 +28,7 @@ const when = (iso: string) =>
  */
 export function CategoriesSchedules({
   account,
+  vehicleTypes,
   categories,
   schedules,
   ads,
@@ -35,6 +37,8 @@ export function CategoriesSchedules({
   act,
 }: {
   account: FbAccountRow;
+  /** Os tipos que o site vende: as sugestões de categorias seguem-nos. */
+  vehicleTypes: readonly VehicleType[];
   categories: FbCategoryRow[];
   schedules: FbScheduleRow[];
   ads: FbShareAdRow[];
@@ -44,7 +48,7 @@ export function CategoriesSchedules({
 }) {
   return (
     <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
-      <CategoriesCard categories={categories} busy={busy} act={act} />
+      <CategoriesCard categories={categories} vehicleTypes={vehicleTypes} busy={busy} act={act} />
       <SchedulesCard
         account={account}
         categories={categories}
@@ -58,15 +62,33 @@ export function CategoriesSchedules({
   );
 }
 
-/** Sugestões para começar (só aparecem as que ainda não existem). */
-const CATEGORY_TEMPLATES: { name: string; keywords: string }[] = [
-  { name: "Automóveis", keywords: "carros, automóveis, veículos, viaturas, carrinhas, compra e venda carros" },
-  { name: "Motas", keywords: "motas, motos, moto4, motorizadas, scooters, quads, motociclos" },
-  { name: "Peças", keywords: "peças auto, peças motas, desmanche, acessórios auto" },
-  { name: "Vendas em geral", keywords: "compra e venda, vendas, marketplace, usados, classificados" },
-];
+/**
+ * Sugestões para começar (só aparecem as que ainda não existem), dos tipos que
+ * o site vende: num site só de carros, nada de motas.
+ */
+export function categoryTemplates(types: readonly VehicleType[]): { name: string; keywords: string }[] {
+  const cars = types.includes("car");
+  const motos = types.includes("motorcycle");
+  const parts = [cars && "peças auto", motos && "peças motas", "desmanche", cars ? "acessórios auto" : "acessórios motas"];
+  return [
+    cars && { name: "Automóveis", keywords: "carros, automóveis, veículos, viaturas, carrinhas, compra e venda carros" },
+    motos && { name: "Motas", keywords: "motas, motos, moto4, motorizadas, scooters, quads, motociclos" },
+    { name: "Peças", keywords: parts.filter(Boolean).join(", ") },
+    { name: "Vendas em geral", keywords: "compra e venda, vendas, marketplace, usados, classificados" },
+  ].filter((t): t is { name: string; keywords: string } => !!t);
+}
 
-function CategoriesCard({ categories, busy, act }: { categories: FbCategoryRow[]; busy: boolean; act: Act }) {
+function CategoriesCard({
+  categories,
+  vehicleTypes,
+  busy,
+  act,
+}: {
+  categories: FbCategoryRow[];
+  vehicleTypes: readonly VehicleType[];
+  busy: boolean;
+  act: Act;
+}) {
   const [editing, setEditing] = useState<string | null>(null);
   const [open, setOpen] = useState(categories.length === 0);
   const [name, setName] = useState("");
@@ -78,7 +100,7 @@ function CategoriesCard({ categories, busy, act }: { categories: FbCategoryRow[]
     setOpen(false);
   };
   const taken = new Set(categories.map((c) => normalizeName(c.name)));
-  const templates = CATEGORY_TEMPLATES.filter((t) => !taken.has(normalizeName(t.name)));
+  const templates = categoryTemplates(vehicleTypes).filter((t) => !taken.has(normalizeName(t.name)));
 
   return (
     <div className="card space-y-4 p-5">

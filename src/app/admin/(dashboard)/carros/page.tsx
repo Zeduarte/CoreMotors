@@ -6,7 +6,6 @@ import { coverImage } from "@/lib/mappers";
 import { CarsTable, type CarListItem } from "@/components/admin/CarsTable";
 import { typeChoice } from "@/components/admin/TypeFilter";
 import { getActiveVehicleTypes, getAllowedVehicleTypes, getSiteVehicleTypes } from "@/lib/vehicle-context";
-import { SiteTypeNotice } from "@/components/admin/SiteTypeNotice";
 
 export const dynamic = "force-dynamic";
 
@@ -61,12 +60,6 @@ export default async function CarsPage({
           </Link>
         )}
       </div>
-      <SiteTypeNotice
-        className="mb-6"
-        allowedTypes={allowedTypes}
-        siteTypes={siteTypes}
-        isAdmin={me.role === "admin"}
-      />
 
       <CarsTable
         items={items}

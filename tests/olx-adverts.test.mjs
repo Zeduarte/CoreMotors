@@ -770,8 +770,8 @@ test('M-4 e M-5: o painel e ativar/desativar respeitam os tipos de viatura de qu
     '@/lib/actions/olx-adverts': { readOlxAdverts: noop, linkOlxAdvert: noop, unlinkOlxAdvert: noop, confirmOlxSuggestions: noop, setOlxAdvertActive: noop, createCarFromOlxAdvert: noop },
     '@/lib/actions/olx': { chooseOlxCategory: noop, disconnectOlx: noop, loadOlxCategories: noop, syncOlxNow: noop, setDefaultOlxCategory: noop, browseOlxCategories: noop },
     '@/lib/supabase/admin': { createAdminClient: () => d },
-    '@/lib/admin-queries': { getCurrentProfile: async () => so },
-    '@/lib/vehicle-access': access,
+    // Os tipos que o backoffice mostra a quem só gere motas (num site com os dois).
+    '@/lib/vehicle-context': { getAllowedVehicleTypes: async () => ['motorcycle'] },
   });
   const { OlxPanel } = loadPanel('src/components/admin/OlxPanel.tsx');
   const html = renderToStaticMarkup(await OlxPanel({}));

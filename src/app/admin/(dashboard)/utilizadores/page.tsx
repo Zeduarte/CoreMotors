@@ -4,6 +4,7 @@ import { UsersManager, type UserItem, type UserInvite } from "@/components/admin
 import { createAdminClient } from "@/lib/supabase/admin";
 import { inviteState } from "@/lib/user-invites";
 import { isInternalEmail } from "@/lib/usernames";
+import { getSiteVehicleTypes } from "@/lib/vehicle-context";
 
 export const dynamic = "force-dynamic";
 
@@ -49,6 +50,8 @@ export default async function UsersPage() {
   }));
 
   const canManageAuth = !!process.env.SUPABASE_SERVICE_ROLE_KEY;
+  // Num site de um só tipo, a escolha «Carros e motas · Só carros · Só motas» não aparece.
+  const siteTypes = await getSiteVehicleTypes();
 
   return (
     <>
@@ -65,6 +68,7 @@ export default async function UsersPage() {
         users={users}
         currentUser={{ id: me.id, role: me.role, is_owner: !!me.is_owner }}
         canManageAuth={canManageAuth}
+        siteTypes={siteTypes}
       />
     </>
   );

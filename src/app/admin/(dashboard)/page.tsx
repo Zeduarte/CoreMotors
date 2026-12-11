@@ -1,5 +1,4 @@
 import { getAdminTipo, getAllowedVehicleTypes, getSiteVehicleTypes } from "@/lib/vehicle-context";
-import { SiteTypeNotice } from "@/components/admin/SiteTypeNotice";
 import { TypeFilter, TypeTag, typeChoice, withTipo, type TypeChoice } from "@/components/admin/TypeFilter";
 import { createClient } from "@/lib/supabase/server";
 import { OperationalDashboard } from "@/components/admin/OperationalDashboard";
@@ -94,12 +93,6 @@ export default async function DashboardPage({
 
   const filter = (
     <>
-      <SiteTypeNotice
-        className="mb-4"
-        allowedTypes={allowedTypes}
-        siteTypes={siteTypes}
-        isAdmin={profile?.role === "admin"}
-      />
       <TypeFilter className="mb-6" value={choice} allowed={allowedTypes} hrefFor={(c) => withTipo("/admin", {}, c)} />
     </>
   );

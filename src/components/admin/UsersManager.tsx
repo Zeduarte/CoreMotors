@@ -141,10 +141,13 @@ export function UsersManager({
   users,
   currentUser,
   canManageAuth,
+  siteTypes,
 }: {
   users: UserItem[];
   currentUser: { id: string; role: UserRole; is_owner: boolean };
   canManageAuth: boolean;
+  /** O que o site vende (Definições → Tipo de site). */
+  siteTypes: readonly VehicleType[];
 }) {
   const [pending, startTransition] = useTransition();
   const [showNew, setShowNew] = useState(false);
@@ -242,6 +245,7 @@ export function UsersManager({
           <UserRow
             key={u.id}
             user={u}
+            siteTypes={siteTypes}
             isSelf={u.id === currentUser.id}
             editable={
               u.id !== currentUser.id &&
@@ -316,6 +320,7 @@ export function UsersManager({
 
 function UserRow({
   user,
+  siteTypes,
   isSelf,
   editable,
   assignable,
@@ -330,6 +335,7 @@ function UserRow({
   onNewLink,
 }: {
   user: UserItem;
+  siteTypes: readonly VehicleType[];
   isSelf: boolean;
   editable: boolean;
   assignable: Role[];
@@ -537,7 +543,9 @@ function UserRow({
 
       {editable && open && (
         <div className="mt-4 border-t border-white/10 pt-4">
-          {/* Acesso por tipo de viatura — transversal aos separadores. */}
+          {/* Acesso por tipo de viatura — transversal aos separadores. Num site
+              de um só tipo não há escolha a fazer (o que estava gravado fica). */}
+          {siteTypes.length > 1 && (
           <div className="mb-5">
             <p className="mb-2 text-xs text-paper/50">
               {role === "admin"
@@ -567,6 +575,7 @@ function UserRow({
               ))}
             </div>
           </div>
+          )}
 
           {role === "admin" ? (
             <p className="text-xs text-paper/50">

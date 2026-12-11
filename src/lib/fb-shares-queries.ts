@@ -1,6 +1,8 @@
 import "server-only";
 import { createClient } from "@/lib/supabase/server";
 import { allRows } from "@/lib/pagination";
+import { getAllowedVehicleTypes } from "@/lib/vehicle-context";
+import type { VehicleType } from "@/lib/vehicle-categories";
 import type {
   FbAccountRow,
   FbCategoryRow,
@@ -39,6 +41,8 @@ export interface SharesData {
   missingDiscovery: boolean;
   /** Falta a migração 0058: os links das publicações não ficam gravados. */
   missingPostLinks: boolean;
+  /** Os tipos que o backoffice mostra (num site só de carros, só carros). */
+  vehicleTypes: VehicleType[];
 }
 
 const EMPTY: Omit<SharesData, "missingTables"> = {
@@ -53,6 +57,7 @@ const EMPTY: Omit<SharesData, "missingTables"> = {
   schedules: [],
   missingDiscovery: false,
   missingPostLinks: false,
+  vehicleTypes: [],
 };
 
 const isMissing = (message: string) => /does not exist|schema cache/i.test(message);
@@ -70,6 +75,9 @@ export async function getSharesData(accountId: string | undefined): Promise<Shar
     return { ...EMPTY, missingTables: missing };
   }
   const account = accounts.find((a) => a.id === accountId) ?? accounts[0] ?? null;
+  // Só os tipos que o site vende e o utilizador gere: num site só de carros,
+  // nem viaturas nem anúncios de motas.
+  const vehicleTypes = await getAllowedVehicleTypes();
 
   let missingDiscovery = false;
   const discovery = <T,>(where: string) => ({ data, error }: { data: T[] | null; error: { message: string } | null }): T[] => {
@@ -88,7 +96,7 @@ export async function getSharesData(accountId: string | undefined): Promise<Shar
       .from("fb_share_ads")
       .select("*")
       .order("created_at", { ascending: false })
-      .then(({ data }) => data ?? []),
+      .then(({ data }) => (data ?? []).filter((a) => vehicleTypes.includes(a.vehicle_type ?? "car"))),
     account
       ? allRows((a, b) => supabase.from("fb_share_attempts").select("*").eq("account_id", account.id).order("id").range(a, b))
       : Promise.resolve([] as FbShareAttemptRow[]),
@@ -97,6 +105,7 @@ export async function getSharesData(accountId: string | undefined): Promise<Shar
       .from("cars")
       .select("id, make, model, year, price, vehicle_type, status")
       .in("status", ["published", "reserved", "prepared"])
+      .in("vehicle_type", vehicleTypes)
       .order("created_at", { ascending: false })
       .limit(500)
       .then(({ data }) =>
@@ -153,5 +162,6 @@ export async function getSharesData(accountId: string | undefined): Promise<Shar
     missingTables: false,
     missingDiscovery,
     missingPostLinks,
+    vehicleTypes,
   };
 }

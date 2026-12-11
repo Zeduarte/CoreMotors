@@ -60,6 +60,7 @@ import {
 import { DiscoverPanel, type FoundRow } from "@/components/admin/DiscoverPanel";
 import { CategoriesSchedules } from "@/components/admin/CategoriesSchedules";
 import type { ShareCarOption } from "@/lib/fb-shares-queries";
+import type { VehicleType } from "@/lib/vehicle-categories";
 import type {
   FbAccountRow,
   FbCategoryRow,
@@ -170,6 +171,7 @@ export function SharesPanel({
   schedules,
   missingDiscovery,
   missingPostLinks,
+  vehicleTypes,
   autoScheduleId,
 }: {
   accounts: FbAccountRow[];
@@ -188,6 +190,8 @@ export function SharesPanel({
   missingDiscovery: boolean;
   /** Falta a migração 0058: as partilhas gravam-se, mas sem o link da publicação. */
   missingPostLinks: boolean;
+  /** Os tipos que o backoffice mostra: num site só de carros, nada de motas. */
+  vehicleTypes: VehicleType[];
   /** A página foi aberta pela extensão para correr este horário (?auto=). */
   autoScheduleId: string | null;
 }) {
@@ -861,6 +865,7 @@ export function SharesPanel({
           ) : tab === "setup" ? (
             <CategoriesSchedules
               account={account}
+              vehicleTypes={vehicleTypes}
               categories={categories}
               schedules={schedules}
               ads={ads}
@@ -875,6 +880,7 @@ export function SharesPanel({
               ads={activeAds}
               ad={ad}
               cars={cars}
+              vehicleTypes={vehicleTypes}
               busy={busy || pending}
               onSelect={setAdId}
               onCreated={(id) => setAdId(id)}
@@ -937,7 +943,7 @@ export function SharesPanel({
               </div>
               {categories.length === 0 && (
                 <p className="text-xs text-paper/40">
-                  Para partilhar só nos grupos de uma categoria (ex.: «Motas»), crie-a em{" "}
+                  Para partilhar só nos grupos de uma categoria (ex.: «{vehicleTypes.includes("motorcycle") ? "Motas" : "Automóveis"}»), crie-a em{" "}
                   <button type="button" className="underline hover:text-paper" onClick={() => setTab("setup")}>
                     Categorias e horários
                   </button>
@@ -1234,6 +1240,7 @@ function AdCard({
   ads,
   ad,
   cars,
+  vehicleTypes,
   busy,
   onSelect,
   onCreated,
@@ -1242,6 +1249,7 @@ function AdCard({
   ads: FbShareAdRow[];
   ad: FbShareAdRow | null;
   cars: ShareCarOption[];
+  vehicleTypes: VehicleType[];
   busy: boolean;
   onSelect: (id: string) => void;
   onCreated: (id: string) => void;
@@ -1373,25 +1381,32 @@ function AdCard({
             </label>
             <input id="ad-title" name="title" className="field" required maxLength={160} placeholder="Mercedes A 180d AMG 2015" />
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          {/* Carro ou mota só num site com os dois; senão, o tipo do site. */}
+          <div className={vehicleTypes.length > 1 ? "grid grid-cols-2 gap-3" : ""}>
             <div>
               <label className="field-label" htmlFor="ad-price">
                 Preço (€)
               </label>
               <input id="ad-price" name="price" className="field" inputMode="decimal" placeholder="13450" />
             </div>
-            <div>
-              <label className="field-label" htmlFor="ad-type">
-                Tipo
-              </label>
-              <select id="ad-type" name="vehicle_type" className="field" defaultValue="car">
-                <option value="car">Carro</option>
-                <option value="motorcycle">Mota</option>
-              </select>
-            </div>
+            {vehicleTypes.length > 1 ? (
+              <div>
+                <label className="field-label" htmlFor="ad-type">
+                  Tipo
+                </label>
+                <select id="ad-type" name="vehicle_type" className="field" defaultValue="car">
+                  <option value="car">Carro</option>
+                  <option value="motorcycle">Mota</option>
+                </select>
+              </div>
+            ) : (
+              <input type="hidden" name="vehicle_type" value={vehicleTypes[0] ?? "car"} />
+            )}
           </div>
           <p className="text-xs text-paper/40">
-            O preço e o tipo servem para sugerir que grupos ficam de fora (ex.: grupos de motas, ou «até 10 000 €»).
+            {vehicleTypes.length > 1
+              ? "O preço e o tipo servem para sugerir que grupos ficam de fora (ex.: grupos de motas, ou «até 10 000 €»)."
+              : "O preço serve para sugerir que grupos ficam de fora (ex.: «até 10 000 €»)."}
           </p>
           <button type="submit" className="btn-primary" disabled={saving}>
             {saving ? "A guardar…" : "Guardar anúncio"}
