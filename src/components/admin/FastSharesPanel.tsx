@@ -12,6 +12,11 @@ import {
   MAX_BATCH,
   accountOf,
   addJoinedGroup,
+  bindProfile,
+  profileOf,
+  profileWithFb,
+  removeProfile,
+  scopeToProfile,
   adStats,
   archiveRun,
   deleteHistoryRun,
@@ -39,6 +44,7 @@ import {
   type FastFilters,
   type FastGroupKind,
   type FastJoin,
+  type FastProfile,
   type FastRun,
   type FastSchedule,
   type FastState,
@@ -56,7 +62,10 @@ import {
   describeSchedule,
 } from "@/lib/fb-discovery";
 import {
+  fastForgetLogin,
   fastHello,
+  fastSaveLogin,
+  fastSwitchAccount,
   fastJoinGroup,
   fastReadPicker,
   fastSearchGroups,
@@ -82,10 +91,16 @@ type ExtState =
   | { state: "checking" }
   | { state: "missing" }
   | { state: "not_paired"; version: string }
-  | { state: "ready"; version: string; fbUserId: string | null };
+  | {
+      state: "ready";
+      version: string;
+      fbUserId: string | null;
+      logins: string[];
+      sessions: string[];
+    };
 
 type Job = {
-  kind: "share" | "join" | "read";
+  kind: "share" | "join" | "read" | "login";
   title: string;
   done: number;
   total: number;
@@ -176,6 +191,8 @@ export function FastSharesPanel({
   const [job, setJob] = useState<Job | null>(null);
   const [view, setView] = useState<View>("anuncios");
   const [openRun, setOpenRun] = useState<FastRun | null>(null);
+  /** O diálogo da conta: "new" para criar, o id para editar. */
+  const [accountEdit, setAccountEdit] = useState<string | null>(null);
   const stopRef = useRef(false);
   const autoDone = useRef(false);
 
@@ -203,7 +220,13 @@ export function FastSharesPanel({
       const h = await fastHello();
       setExt(
         h.paired
-          ? { state: "ready", version: h.version, fbUserId: h.fbUserId }
+          ? {
+              state: "ready",
+              version: h.version,
+              fbUserId: h.fbUserId,
+              logins: h.logins,
+              sessions: h.sessions,
+            }
           : { state: "not_paired", version: h.version },
       );
       if (h.paired && h.fbUserId)
@@ -221,11 +244,24 @@ export function FastSharesPanel({
     void checkExtension();
   }, [checkExtension]);
 
-  const ready = ext.state === "ready" && !!ext.fbUserId;
-  // A conta do Facebook ligada agora (ou a última vista, para mostrar os grupos dela).
-  const fbId =
-    ext.state === "ready" && ext.fbUserId ? ext.fbUserId : state.lastFbUserId;
+  // A conta aberta no Fast: os anúncios, grupos e horários dela.
+  const profile = profileOf(state, state.selectedProfileId);
+  const scoped = useMemo(
+    () => scopeToProfile(state, state.selectedProfileId),
+    [state],
+  );
+  const fbId = profile?.fbUserId ?? null;
   const account = accountOf(state, fbId);
+  const liveFb = ext.state === "ready" ? ext.fbUserId : null;
+  /** A extensão consegue pôr o Chrome nesta conta (já lá está, ou tem login ou sessão guardados). */
+  const canRun = (p: FastProfile | null) =>
+    !!p &&
+    ext.state === "ready" &&
+    (ext.logins.includes(p.id) ||
+      (!!p.fbUserId &&
+        (liveFb === p.fbUserId || ext.sessions.includes(p.fbUserId))) ||
+      (!p.fbUserId && !!liveFb && !profileWithFb(state, liveFb, p.id)));
+  const ready = canRun(profile);
 
   // Os horários vão para a extensão (é ela que abre a página à hora certa).
   const scheduleSig = JSON.stringify(schedulesForExtension(state.schedules));
@@ -237,23 +273,93 @@ export function FastSharesPanel({
   }, [scheduleSig, loaded, ext.state]);
 
   const ov = useMemo(
-    () => overview(state, account, new Date()),
-    [state, account],
+    () => overview(scoped, account, new Date()),
+    [scoped, account],
   );
-  const ad = state.ads.find((a) => a.id === state.selectedAdId) ?? null;
+  const ad = scoped.ads.find((a) => a.id === scoped.selectedAdId) ?? null;
 
-  /** Confirma a conta do Facebook ligada agora (pode ter mudado desde que a página abriu). */
-  async function currentFbId(): Promise<string | null> {
+  /**
+   * Põe o Chrome na conta do Facebook do perfil, antes de qualquer trabalho:
+   * se já lá está segue; senão a extensão repõe a sessão guardada dessa conta
+   * ou sai da atual e entra com o login guardado. Devolve o id da conta.
+   */
+  async function ensureProfile(profileId: string): Promise<string | null> {
+    const p = profileOf(stateRef.current, profileId);
+    if (!p) return null;
+    let h;
     try {
-      const h = await fastHello();
-      if (!h.paired || !h.fbUserId) return null;
-      setExt({ state: "ready", version: h.version, fbUserId: h.fbUserId });
-      setState((s) =>
-        s.lastFbUserId === h.fbUserId ? s : { ...s, lastFbUserId: h.fbUserId },
-      );
-      return h.fbUserId;
+      h = await fastHello();
     } catch {
+      toast.error("A extensão Fast não está ligada neste Chrome.");
       return null;
+    }
+    if (!h.paired) {
+      toast.error("Este site não está autorizado na extensão Fast.");
+      return null;
+    }
+    setExt({
+      state: "ready",
+      version: h.version,
+      fbUserId: h.fbUserId,
+      logins: h.logins,
+      sessions: h.sessions,
+    });
+    const done = (id: string) => {
+      setState((s) => ({ ...bindProfile(s, p.id, id), lastFbUserId: id }));
+      setExt((e) => (e.state === "ready" ? { ...e, fbUserId: id } : e));
+      return id;
+    };
+    if (p.fbUserId && h.fbUserId === p.fbUserId) return done(h.fbUserId);
+    const hasLogin = h.logins.includes(p.id);
+    const hasSession = !!p.fbUserId && h.sessions.includes(p.fbUserId);
+    if (!hasLogin && !hasSession) {
+      // Sem login guardado: só serve a conta que está aberta, se ainda não for de outro perfil.
+      if (!p.fbUserId && h.fbUserId) {
+        const other = profileWithFb(stateRef.current, h.fbUserId, p.id);
+        if (!other) return done(h.fbUserId);
+        toast.error(
+          `A conta do Facebook aberta neste Chrome é a de «${other.label}». Guarde o login de «${p.label}» para o Fast entrar nela.`,
+        );
+        return null;
+      }
+      toast.error(
+        h.fbUserId
+          ? `O Chrome está noutra conta do Facebook. Guarde o login de «${p.label}» (botão ⚙) para o Fast trocar sozinho.`
+          : `Sem sessão no Facebook. Guarde o login de «${p.label}» (botão ⚙) ou entre em facebook.com.`,
+      );
+      return null;
+    }
+    setJob({
+      kind: "login",
+      title: `A entrar na conta «${p.label}»`,
+      done: 0,
+      total: 0,
+      detail:
+        "Se o Facebook pedir um código ou confirmação, complete-o na janela do Facebook.",
+      countdown: 0,
+    });
+    try {
+      const known = stateRef.current.profiles
+        .map((x) => x.fbUserId)
+        .filter((x): x is string => !!x);
+      const r = await fastSwitchAccount(p.id, p.fbUserId, known);
+      const other = profileWithFb(stateRef.current, r.fbUserId, p.id);
+      if (other) {
+        toast.error(
+          `Entrou na conta do Facebook de «${other.label}». Confirme o email guardado em «${p.label}».`,
+        );
+        return null;
+      }
+      if (r.how !== "already")
+        toast.success(`Agora no Facebook como «${p.label}».`);
+      return done(r.fbUserId);
+    } catch (e) {
+      toast.error(
+        e instanceof Error ? e.message : "Não consegui entrar na conta.",
+      );
+      return null;
+    } finally {
+      setJob(null);
     }
   }
 
@@ -325,13 +431,8 @@ export function FastSharesPanel({
   ) {
     const target = stateRef.current.ads.find((a) => a.id === adId);
     if (!target || job) return;
-    const fb = await currentFbId();
-    if (!fb) {
-      toast.error(
-        "A extensão Fast ou o Facebook não estão ligados neste Chrome.",
-      );
-      return;
-    }
+    const fb = await ensureProfile(target.profileId);
+    if (!fb) return;
     stopRef.current = false;
 
     // A lista da conta: lida da janela de partilha na primeira vez (e de 12 em 12 horas, para juntar grupos novos).
@@ -498,15 +599,10 @@ export function FastSharesPanel({
 
   // ---- Aderir a grupos novos -------------------------------------------------
 
-  async function runJoins(limit?: number) {
+  async function runJoins(profileId: string, limit?: number) {
     if (job) return;
-    const fb = await currentFbId();
-    if (!fb) {
-      toast.error(
-        "A extensão Fast ou o Facebook não estão ligados neste Chrome.",
-      );
-      return;
-    }
+    const fb = await ensureProfile(profileId);
+    if (!fb) return;
     const s0 = stateRef.current;
     const keywords = cleanKeywords(s0.joinKeywords);
     if (!keywords.length) {
@@ -545,7 +641,7 @@ export function FastSharesPanel({
         const candidates = fastJoinCandidates(
           found,
           kw,
-          stateRef.current.joins,
+          stateRef.current.joins.filter((j) => j.fbUserId === fb),
           accountOf(stateRef.current, fb).groups,
         );
         for (const g of candidates) {
@@ -587,6 +683,7 @@ export function FastSharesPanel({
             status: r.status,
             reason: r.reason,
             at: new Date().toISOString(),
+            fbUserId: fb,
           };
           setState((s) =>
             updateAccount(
@@ -616,7 +713,7 @@ export function FastSharesPanel({
   // ---- Horários: correr o que a extensão pediu (?auto=<id>) ------------------
 
   useEffect(() => {
-    if (!autoId || autoDone.current || !loaded || !ready) return;
+    if (!autoId || autoDone.current || !loaded || ext.state !== "ready") return;
     autoDone.current = true;
     const item = stateRef.current.schedules.find((x) => x.id === autoId);
     router.replace("/admin/partilhas/fast");
@@ -630,17 +727,87 @@ export function FastSharesPanel({
     toast.info(
       `Horário: ${item.kind === "join" ? "procurar e aderir a grupos" : "partilhar"} (${describeSchedule(item.weekdays, item.at)}, ${item.limit} grupos).`,
     );
-    if (item.kind === "join") void runJoins(item.limit);
-    else if (item.adId) {
-      setState((s) => ({ ...s, selectedAdId: item.adId }));
+    setState((s) => ({
+      ...s,
+      selectedProfileId: item.profileId,
+      ...(item.adId ? { selectedAdId: item.adId } : {}),
+    }));
+    if (item.kind === "join") void runJoins(item.profileId, item.limit);
+    else if (item.adId)
       void shareAd(item.adId, { limit: item.limit, wrap: true });
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoId, loaded, ready]);
+  }, [autoId, loaded, ext.state]);
 
   if (!loaded) return <p className="text-sm text-paper/50">A carregar…</p>;
 
   const busy = !!job;
+  function selectProfile(id: string) {
+    if (busy) return;
+    setState((s) => ({
+      ...s,
+      selectedProfileId: id,
+      selectedAdId: s.ads.find((a) => a.profileId === id)?.id ?? null,
+    }));
+  }
+
+  const dialogs = (
+    <>
+      {accountEdit &&
+        (accountEdit === "new" || profileOf(state, accountEdit)) && (
+          <AccountDialog
+            state={state}
+            setState={setState}
+            profile={
+              accountEdit === "new" ? null : profileOf(state, accountEdit)
+            }
+            ext={ext}
+            onSaved={() => void checkExtension()}
+            onClose={() => setAccountEdit(null)}
+          />
+        )}
+      {openRun && (
+        <RunDialog
+          run={openRun}
+          onClose={() => setOpenRun(null)}
+          onDelete={
+            !busy && state.history.some((r) => r.id === openRun.id)
+              ? () => deleteRun(openRun)
+              : undefined
+          }
+        />
+      )}
+    </>
+  );
+
+  if (!profile)
+    return (
+      <div className="space-y-6">
+        <ExtensionBar
+          ext={ext}
+          zip={extensionZip}
+          version={extensionVersion}
+          onRetry={() => void checkExtension()}
+        />
+        <section className="card mx-auto max-w-2xl space-y-4 p-6 text-center">
+          <h2 className="text-lg font-semibold text-paper">
+            Comece por adicionar uma conta do Facebook
+          </h2>
+          <p className="text-sm text-paper/60">
+            Cada conta tem os seus anúncios, a sua lista de grupos e os seus
+            horários. Guarde o login de cada conta e o Fast entra na conta certa
+            antes de partilhar.
+          </p>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => setAccountEdit("new")}
+          >
+            + Adicionar conta
+          </button>
+        </section>
+        {dialogs}
+      </div>
+    );
 
   return (
     <div className="space-y-6">
@@ -653,6 +820,15 @@ export function FastSharesPanel({
 
       {job && <JobBar job={job} onStop={() => (stopRef.current = true)} />}
 
+      <AccountsBar
+        state={state}
+        ext={ext}
+        busy={busy}
+        onSelect={selectProfile}
+        onAdd={() => setAccountEdit("new")}
+        onEdit={(id) => setAccountEdit(id)}
+      />
+
       <OverviewPanel data={ov} />
 
       <nav
@@ -661,9 +837,9 @@ export function FastSharesPanel({
       >
         {(
           [
-            ["anuncios", `Anúncios (${state.ads.length})`],
+            ["anuncios", `Anúncios (${scoped.ads.length})`],
             ["grupos", `Grupos (${account.groups.length})`],
-            ["horarios", `Horários (${state.schedules.length})`],
+            ["horarios", `Horários (${scoped.schedules.length})`],
           ] as const
         ).map(([v, label]) => (
           <button
@@ -680,9 +856,10 @@ export function FastSharesPanel({
 
       {view === "anuncios" && (
         <AdsView
-          state={state}
+          state={scoped}
           setState={setState}
           account={account}
+          profileId={profile.id}
           ad={ad}
           busy={busy}
           ready={ready}
@@ -694,44 +871,349 @@ export function FastSharesPanel({
       )}
       {view === "grupos" && (
         <GroupsView
-          state={state}
+          state={scoped}
           setState={setState}
           account={account}
           fbId={fbId}
           ad={ad}
           busy={busy}
           ready={ready}
-          onRefresh={() => {
-            const a = ad ?? state.ads[0];
-            if (!a)
+          onRefresh={async () => {
+            const a = ad ?? scoped.ads[0];
+            if (!a) {
               toast.error(
-                "Guarde primeiro um anúncio: a lista é lida na janela «Partilhar» de um anúncio.",
+                "Guarde primeiro um anúncio desta conta: a lista é lida na janela «Partilhar» de um anúncio.",
               );
-            else void refreshGroups(a.url);
+              return;
+            }
+            if (await ensureProfile(profile.id)) void refreshGroups(a.url);
           }}
-          onJoin={() => void runJoins()}
+          onJoin={() => void runJoins(profile.id)}
         />
       )}
       {view === "horarios" && (
         <SchedulesView
-          state={state}
+          state={scoped}
           setState={setState}
+          profileId={profile.id}
           extReady={ext.state === "ready"}
         />
       )}
 
-      {openRun && (
-        <RunDialog
-          run={openRun}
-          onClose={() => setOpenRun(null)}
-          onDelete={
-            !busy && state.history.some((r) => r.id === openRun.id)
-              ? () => deleteRun(openRun)
-              : undefined
-          }
-        />
-      )}
+      {dialogs}
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Contas do Facebook
+// ---------------------------------------------------------------------------
+
+function AccountsBar({
+  state,
+  ext,
+  busy,
+  onSelect,
+  onAdd,
+  onEdit,
+}: {
+  state: FastState;
+  ext: ExtState;
+  busy: boolean;
+  onSelect: (id: string) => void;
+  onAdd: () => void;
+  onEdit: (id: string) => void;
+}) {
+  const live = ext.state === "ready" ? ext.fbUserId : null;
+  return (
+    <section aria-label="Contas do Facebook" className="space-y-2">
+      <p className="text-xs uppercase tracking-wide text-paper/40">
+        Conta do Facebook
+      </p>
+      <div className="-mx-1 flex flex-wrap gap-2 px-1">
+        {state.profiles.map((p) => {
+          const active = p.id === state.selectedProfileId;
+          const isLive = !!p.fbUserId && p.fbUserId === live;
+          const hasLogin = ext.state === "ready" && ext.logins.includes(p.id);
+          const ads = state.ads.filter((a) => a.profileId === p.id).length;
+          const status = isLive
+            ? "aberta neste Chrome"
+            : hasLogin
+              ? "login guardado"
+              : p.fbUserId
+                ? "sem login guardado"
+                : "ainda não entrou";
+          return (
+            <div
+              key={p.id}
+              className={`flex items-stretch overflow-hidden rounded-2xl border transition-colors ${
+                active
+                  ? "border-accent/60 bg-accent/10"
+                  : "border-white/10 hover:border-white/20"
+              }`}
+            >
+              <button
+                type="button"
+                aria-pressed={active}
+                disabled={busy && !active}
+                onClick={() => onSelect(p.id)}
+                className="flex items-center gap-2.5 px-3.5 py-2 text-left disabled:opacity-50"
+              >
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${isLive ? "bg-emerald-400" : hasLogin ? "bg-sky-400" : "bg-paper/25"}`}
+                  aria-hidden
+                />
+                <span className="min-w-0">
+                  <span
+                    className={`block max-w-[14rem] truncate text-sm font-medium ${active ? "text-paper" : "text-paper/70"}`}
+                  >
+                    {p.label}
+                  </span>
+                  <span className="block text-[11px] text-paper/45">
+                    {ads} anúncio{ads === 1 ? "" : "s"} · {status}
+                  </span>
+                </span>
+              </button>
+              {active && (
+                <button
+                  type="button"
+                  title="Editar conta e login"
+                  aria-label={`Editar a conta ${p.label}`}
+                  disabled={busy}
+                  onClick={() => onEdit(p.id)}
+                  className="border-l border-white/10 px-3 text-paper/50 hover:bg-white/5 hover:text-paper disabled:opacity-50"
+                >
+                  ⚙
+                </button>
+              )}
+            </div>
+          );
+        })}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onAdd}
+          className="rounded-2xl border border-dashed border-white/15 px-3.5 py-2 text-sm text-paper/60 transition-colors hover:text-paper disabled:opacity-50"
+        >
+          + Conta
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function AccountDialog({
+  state,
+  setState,
+  profile,
+  ext,
+  onSaved,
+  onClose,
+}: {
+  state: FastState;
+  setState: SetState;
+  profile: FastProfile | null;
+  ext: ExtState;
+  onSaved: () => void;
+  onClose: () => void;
+}) {
+  const [label, setLabel] = useState(profile?.label ?? "");
+  const [email, setEmail] = useState(profile?.email ?? "");
+  const [password, setPassword] = useState("");
+  const [saving, setSaving] = useState(false);
+  const extReady = ext.state === "ready";
+  const hasLogin = !!profile && extReady && ext.logins.includes(profile.id);
+  const live = extReady ? ext.fbUserId : null;
+  const liveOwner = live ? profileWithFb(state, live) : null;
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    const name = label.trim().slice(0, 60);
+    if (!name)
+      return void toast.error("Dê um nome à conta (ex.: Stand, Pessoal).");
+    if (password && !email.trim())
+      return void toast.error("Escreva o email (ou telefone) da conta.");
+    if (password && !extReady)
+      return void toast.error(
+        "A extensão Fast tem de estar ligada para guardar o login.",
+      );
+    setSaving(true);
+    const id = profile?.id ?? newId();
+    try {
+      if (password) await fastSaveLogin(id, email.trim(), password);
+    } catch (err) {
+      setSaving(false);
+      return void toast.error(
+        err instanceof Error ? err.message : "Não consegui guardar o login.",
+      );
+    }
+    setState((s) => {
+      if (profile)
+        return {
+          ...s,
+          profiles: s.profiles.map((p) =>
+            p.id === id ? { ...p, label: name, email: email.trim() } : p,
+          ),
+        };
+      const created: FastProfile = {
+        id,
+        label: name,
+        email: email.trim().slice(0, 200),
+        fbUserId: null,
+        createdAt: new Date().toISOString(),
+      };
+      return {
+        ...s,
+        profiles: [...s.profiles, created],
+        selectedProfileId: id,
+        selectedAdId: null,
+      };
+    });
+    toast.success(
+      profile
+        ? password
+          ? "Conta e login guardados."
+          : "Conta guardada."
+        : password
+          ? "Conta criada com o login guardado. Adicione os anúncios dela."
+          : "Conta criada. Adicione os anúncios dela.",
+    );
+    onSaved();
+    onClose();
+  }
+
+  async function forget() {
+    if (!profile) return;
+    try {
+      await fastForgetLogin(profile.id, profile.fbUserId);
+      toast.success("Login e sessão desta conta apagados da extensão.");
+      onSaved();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Não consegui apagar.");
+    }
+  }
+
+  function remove() {
+    if (!profile) return;
+    const ads = state.ads.filter((a) => a.profileId === profile.id).length;
+    if (
+      !window.confirm(
+        `Apagar a conta «${profile.label}», os ${ads} anúncio(s) dela, as execuções e os horários? Não dá para desfazer.`,
+      )
+    )
+      return;
+    if (extReady)
+      void fastForgetLogin(profile.id, profile.fbUserId).catch(() => {});
+    setState((s) => removeProfile(s, profile.id));
+    toast.success("Conta apagada.");
+    onSaved();
+    onClose();
+  }
+
+  return (
+    <Modal
+      title={profile ? `Conta «${profile.label}»` : "Nova conta do Facebook"}
+      subtitle={
+        profile?.fbUserId
+          ? `Conta do Facebook ${profile.fbUserId}`
+          : "Fica associada à conta do Facebook na primeira vez que o Fast entra nela."
+      }
+      onClose={onClose}
+    >
+      <form onSubmit={save} className="space-y-4">
+        <label className="block text-sm">
+          <span className="field-label">Nome</span>
+          <input
+            className="field mt-1"
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="Stand CoreMotors"
+            maxLength={60}
+            required
+            autoFocus
+          />
+        </label>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block text-sm">
+            <span className="field-label">Email ou telefone do Facebook</span>
+            <input
+              className="field mt-1"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              autoComplete="off"
+              maxLength={200}
+            />
+          </label>
+          <label className="block text-sm">
+            <span className="field-label">
+              Palavra-passe{hasLogin ? " (deixe vazio para manter)" : ""}
+            </span>
+            <input
+              type="password"
+              className="field mt-1"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="new-password"
+              maxLength={200}
+            />
+          </label>
+        </div>
+        <p className="rounded-xl border border-white/10 bg-white/[0.03] p-3 text-xs text-paper/55">
+          A palavra-passe vai só para a extensão Fast deste Chrome (não fica
+          nesta página nem no servidor). Antes de partilhar, o Fast vê se o
+          Facebook está nesta conta; se não estiver, sai da outra e entra nesta.
+          Se o Facebook pedir um código de confirmação, introduza-o na janela do
+          Facebook e o Fast continua.
+          {hasLogin && (
+            <span className="mt-1 block text-sky-300">
+              Login guardado na extensão.
+            </span>
+          )}
+        </p>
+        {profile && !profile.fbUserId && live && !liveOwner && (
+          <button
+            type="button"
+            className="btn-ghost w-full"
+            onClick={() => {
+              setState((s) => bindProfile(s, profile.id, live));
+              toast.success(`Conta associada ao Facebook ${live}.`);
+              onClose();
+            }}
+          >
+            Usar a conta aberta neste Chrome ({live})
+          </button>
+        )}
+        <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-4">
+          {profile && (
+            <>
+              <button
+                type="button"
+                className="btn-ghost text-sm text-red-300 hover:text-red-200"
+                onClick={remove}
+              >
+                Apagar conta
+              </button>
+              {hasLogin && (
+                <button
+                  type="button"
+                  className="btn-ghost text-sm"
+                  onClick={() => void forget()}
+                >
+                  Esquecer login
+                </button>
+              )}
+            </>
+          )}
+          <button
+            type="submit"
+            className="btn-primary ml-auto"
+            disabled={saving}
+          >
+            {saving ? "A guardar…" : "Guardar"}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -745,6 +1227,7 @@ function AdsView({
   state,
   setState,
   account,
+  profileId,
   ad,
   busy,
   ready,
@@ -756,6 +1239,7 @@ function AdsView({
   state: FastState;
   setState: SetState;
   account: FastAccount;
+  profileId: string;
   ad: FastAd | null;
   busy: boolean;
   ready: boolean;
@@ -832,13 +1316,19 @@ function AdsView({
           onDeleteRun={onDeleteRun}
         />
       ) : (
-        <NewAdForm setState={setState} />
+        <NewAdForm setState={setState} profileId={profileId} />
       )}
     </div>
   );
 }
 
-function NewAdForm({ setState }: { setState: SetState }) {
+function NewAdForm({
+  setState,
+  profileId,
+}: {
+  setState: SetState;
+  profileId: string;
+}) {
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
@@ -862,6 +1352,7 @@ function NewAdForm({ setState }: { setState: SetState }) {
       createdAt: new Date().toISOString(),
       filters: DEFAULT_FAST_FILTERS,
       batchSize: DEFAULT_BATCH,
+      profileId,
     };
     setState((s) => ({ ...s, ads: [...s.ads, ad], selectedAdId: ad.id }));
     toast.success("Anúncio guardado. Já pode partilhar.");
@@ -1003,7 +1494,7 @@ function AdTab({
       return {
         ...archived,
         ads,
-        selectedAdId: ads[0]?.id ?? null,
+        selectedAdId: ads.find((a) => a.profileId === ad.profileId)?.id ?? null,
         schedules: s.schedules.filter((x) => x.adId !== ad.id),
       };
     });
@@ -1175,7 +1666,8 @@ function AdTab({
           </button>
           {!ready && (
             <span className="text-xs text-amber-300">
-              Ligue a extensão Fast e o Facebook (em cima) para partilhar.
+              Ligue a extensão Fast e guarde o login desta conta (⚙ ao lado
+              do nome) para o Fast entrar nela e partilhar.
             </span>
           )}
         </div>
@@ -1290,7 +1782,7 @@ function GroupsView({
   ad: FastAd | null;
   busy: boolean;
   ready: boolean;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
   onJoin: () => void;
 }) {
   const [filter, setFilter] = useState("");
@@ -1612,10 +2104,12 @@ function GroupsView({
 function SchedulesView({
   state,
   setState,
+  profileId,
   extReady,
 }: {
   state: FastState;
   setState: SetState;
+  profileId: string;
   extReady: boolean;
 }) {
   const [kind, setKind] = useState<FastSchedule["kind"]>(
@@ -1644,6 +2138,7 @@ function SchedulesView({
       enabled: true,
       lastRunAt: null,
       limit: Math.max(1, Math.min(MAX_BATCH, Math.floor(limit) || 1)),
+      profileId,
     };
     setState((s) => ({
       ...s,

@@ -11,7 +11,10 @@
 //  - Só obedece a sites autorizados no popup («Autorizar este site»); a origem
 //    vem do Chrome (sender.origin), não do que a página diz.
 //  - Só abre endereços do Facebook.
-//  - Do Facebook só lê o id da conta (cookies c_user/i_user), nunca a sessão.
+//  - Várias contas: o email e a palavra-passe de cada conta (se o utilizador os
+//    guardar) e a sessão de cada conta onde entrou ficam só aqui, em
+//    chrome.storage.local deste Chrome. Nunca são devolvidos à página nem
+//    enviados para lado nenhum a não ser o formulário de login do Facebook.
 
 const FB = "https://www.facebook.com";
 const GROUPS_URL = "https://www.facebook.com/groups/joins/?nav_source=tab&ordering=viewer_added";
@@ -65,14 +68,30 @@ async function handle(msg, sender) {
   if (!origin && sender.url) origin = new URL(sender.url).origin;
   const paired = !!origin && (await allowedOrigins()).includes(origin);
 
-  if (msg && msg.type === "hello") return { ok: true, result: { version: VERSION, paired, fbUserId: paired ? await fbUserId() : null } };
+  if (msg && msg.type === "hello") {
+    if (!paired) return { ok: true, result: { version: VERSION, paired, fbUserId: null, logins: [], sessions: [] } };
+    return {
+      ok: true,
+      result: {
+        version: VERSION,
+        paired,
+        fbUserId: await fbUserId(),
+        // Só os ids: que contas têm login ou sessão guardados (nunca os dados).
+        logins: Object.keys(await savedLogins()),
+        sessions: Object.keys(await savedSessions()),
+      },
+    };
+  }
   if (!paired) return { ok: false, code: "not_paired", error: "Este site não está autorizado na extensão Fast." };
+  if (msg.type === "saveLogin") return { ok: true, result: await saveLogin(msg.payload || {}) };
+  if (msg.type === "forgetLogin") return { ok: true, result: await forgetLogin(msg.payload || {}) };
   // Os horários não usam o Facebook: respondem mesmo a meio de outro pedido.
   if (msg.type === "setSchedules") return { ok: true, result: await setSchedules(origin, msg.payload || {}) };
   if (job) return { ok: false, error: "A extensão Fast já está a meio de outro pedido. Espere que termine." };
 
   job = msg.type;
   try {
+    if (msg.type === "switchAccount") return { ok: true, result: await switchAccount(msg.payload || {}) };
     if (msg.type === "readGroups") return { ok: true, result: await readGroups() };
     if (msg.type === "readPicker") return { ok: true, result: await readPicker(msg.payload || {}) };
     if (msg.type === "share") return { ok: true, result: await share(msg.payload || {}) };
@@ -362,4 +381,245 @@ if (chrome.alarms) {
   chrome.alarms.onAlarm.addListener((a) => {
     if (a.name === "cm-fast-tick") void tick();
   });
+}
+
+// ---------------------------------------------------------------------------
+// Várias contas: login guardado, sessão de cada conta e mudar de conta
+// ---------------------------------------------------------------------------
+
+const PROFILE_ID = /^[0-9a-f-]{36}$/i;
+const FB_ID = /^\d{1,30}$/;
+/** Os cookies que fazem a sessão (os do browser, como datr, ficam: o Facebook reconhece o aparelho). */
+const SESSION_COOKIES = ["c_user", "xs", "fr", "i_user"];
+const LOGIN_URL = "https://www.facebook.com/login/";
+const LOGIN_WAIT_MS = 5 * 60_000;
+
+async function savedLogins() {
+  const { logins } = await chrome.storage.local.get("logins");
+  return logins && typeof logins === "object" ? logins : {};
+}
+async function savedSessions() {
+  const { sessions } = await chrome.storage.local.get("sessions");
+  return sessions && typeof sessions === "object" ? sessions : {};
+}
+
+async function saveLogin({ profileId, email, password }) {
+  if (typeof profileId !== "string" || !PROFILE_ID.test(profileId)) throw new Error("Conta inválida.");
+  if (typeof email !== "string" || !email.trim() || email.length > 200) throw new Error("Escreva o email (ou telefone) da conta.");
+  if (typeof password !== "string" || !password || password.length > 200) throw new Error("Escreva a palavra-passe da conta.");
+  const logins = await savedLogins();
+  logins[profileId] = { email: email.trim(), password, savedAt: new Date().toISOString() };
+  await chrome.storage.local.set({ logins });
+  return { saved: true };
+}
+
+async function forgetLogin({ profileId, fbUserId: fb }) {
+  const logins = await savedLogins();
+  if (typeof profileId === "string") delete logins[profileId];
+  const sessions = await savedSessions();
+  if (typeof fb === "string") delete sessions[fb];
+  await chrome.storage.local.set({ logins, sessions });
+  return { forgotten: true };
+}
+
+function cookieUrl(c) {
+  return `https://${c.domain.replace(/^\./, "")}${c.path || "/"}`;
+}
+
+async function sessionCookies() {
+  const all = await chrome.cookies.getAll({ domain: "facebook.com" });
+  return all.filter((c) => SESSION_COOKIES.includes(c.name));
+}
+
+/** Guarda a sessão da conta aberta agora (só de contas do backoffice), para voltar a ela sem palavra-passe. */
+async function snapshotSession(id, known) {
+  if (!id || !known.includes(id)) return;
+  const cookies = await sessionCookies();
+  if (!cookies.some((c) => c.name === "c_user")) return;
+  const sessions = await savedSessions();
+  sessions[id] = cookies.map((c) => ({
+    name: c.name,
+    value: c.value,
+    domain: c.domain,
+    hostOnly: c.hostOnly,
+    path: c.path,
+    secure: c.secure,
+    httpOnly: c.httpOnly,
+    sameSite: c.sameSite,
+    expirationDate: c.expirationDate,
+  }));
+  await chrome.storage.local.set({ sessions });
+}
+
+/** Sai da conta neste Chrome (só apaga os cookies da sessão; não termina as sessões no servidor). */
+async function clearSession() {
+  for (const c of await sessionCookies()) {
+    try {
+      await chrome.cookies.remove({ url: cookieUrl(c), name: c.name, storeId: c.storeId });
+    } catch {
+      // segue
+    }
+  }
+}
+
+async function restoreSession(cookies) {
+  for (const c of cookies) {
+    const details = {
+      url: cookieUrl(c),
+      name: c.name,
+      value: c.value,
+      path: c.path,
+      secure: c.secure,
+      httpOnly: c.httpOnly,
+      sameSite: c.sameSite,
+    };
+    if (!c.hostOnly) details.domain = c.domain;
+    if (c.expirationDate) details.expirationDate = c.expirationDate;
+    try {
+      await chrome.cookies.set(details);
+    } catch {
+      // segue: a verificação abaixo diz se a sessão voltou
+    }
+  }
+}
+
+const BLOCKED_URL = /\/(login|checkpoint|two_step_verification|two_factor|recover)/i;
+
+/** Abre o Facebook e vê se a sessão é mesmo da conta `want` (o Facebook apaga uma sessão terminada). */
+async function sessionIsLive(want) {
+  const tabId = await openWork(`${FB}/`);
+  await sleep(2500);
+  const tab = await chrome.tabs.get(tabId);
+  return (await fbUserId()) === want && !BLOCKED_URL.test(tab.url || "");
+}
+
+/** Corre no formulário de login do Facebook: fecha o aviso dos cookies, preenche e entra. */
+async function fillLoginForm(email, password) {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const consent = /^(decline optional cookies|recusar cookies opcionais|only allow essential cookies|permitir apenas cookies essenciais|allow all cookies|permitir todos os cookies|aceitar todos os cookies)$/i;
+  for (const b of document.querySelectorAll('button, [role="button"]')) {
+    if (consent.test((b.innerText || b.textContent || "").trim())) {
+      b.click();
+      await wait(1200);
+      break;
+    }
+  }
+  let user = null;
+  let pass = null;
+  for (let i = 0; i < 20 && !(user && pass); i++) {
+    user = document.querySelector('input[name="email"]');
+    pass = document.querySelector('input[name="pass"]');
+    if (!(user && pass)) await wait(500);
+  }
+  if (!user || !pass) return { error: "Não encontrei o formulário de login do Facebook." };
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+  for (const [el, v] of [[user, email], [pass, password]]) {
+    el.focus();
+    set.call(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(300);
+  }
+  const form = pass.form;
+  const btn =
+    document.querySelector('button[name="login"]') ||
+    (form && form.querySelector('button[type="submit"], input[type="submit"]')) ||
+    document.querySelector('[data-testid="royal_login_button"]');
+  if (btn) btn.click();
+  else if (form) form.requestSubmit();
+  else return { error: "Não encontrei o botão «Iniciar sessão»." };
+  return { ok: true };
+}
+
+/** Texto de erro do Facebook no login (palavra-passe errada, conta não encontrada). */
+function loginErrorText() {
+  const t = (document.body && document.body.innerText) || "";
+  const m = t.match(/[^\n]*(password (that )?you('ve)? entered is incorrect|incorrect password|wrong password|palavra-passe (que introduziste )?(está )?incorreta|palavra-passe errada|isn't connected to an account|não está associad[oa] a nenhuma conta)[^\n]*/i);
+  return m ? m[0].trim().slice(0, 200) : null;
+}
+
+async function passwordLogin(login) {
+  await clearSession();
+  const tabId = await openWork(LOGIN_URL);
+  await sleep(1500);
+  const [filled] = await chrome.scripting.executeScript({ target: { tabId }, func: fillLoginForm, args: [login.email, login.password] });
+  const f = (filled && filled.result) || {};
+  if (f.error) throw new Error(f.error);
+  const until = Date.now() + LOGIN_WAIT_MS;
+  let askedUser = false;
+  while (Date.now() < until) {
+    await sleep(2000);
+    let tab;
+    try {
+      tab = await chrome.tabs.get(tabId);
+    } catch {
+      throw new Error("A janela do Facebook foi fechada antes de entrar na conta.");
+    }
+    const url = tab.url || "";
+    const id = await fbUserId();
+    if (id && !BLOCKED_URL.test(url)) return id;
+    if (/\/(checkpoint|two_step_verification|two_factor)/i.test(url)) {
+      // Código de dois fatores ou confirmação: quem está ao computador completa na janela.
+      if (!askedUser) await bringToFront();
+      askedUser = true;
+      continue;
+    }
+    if (/\/login/i.test(url) && tab.status === "complete") {
+      try {
+        const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: loginErrorText });
+        if (res && res.result) throw new Error(`O Facebook recusou o login: ${res.result}`);
+      } catch (e) {
+        if (e instanceof Error && e.message.startsWith("O Facebook recusou")) throw e;
+      }
+    }
+  }
+  throw new Error(
+    askedUser
+      ? "O Facebook pediu uma confirmação (código ou verificação) que não foi completada a tempo. Complete-a na janela do Facebook e tente de novo."
+      : "Não consegui entrar na conta. Veja a janela do Facebook e confirme o email e a palavra-passe.",
+  );
+}
+
+/**
+ * Põe este Chrome na conta do perfil `profileId`:
+ *  1. já está nela → nada a fazer;
+ *  2. há a sessão guardada dessa conta → repõe-a (sem palavra-passe);
+ *  3. senão, sai da conta atual e entra com o email e a palavra-passe guardados.
+ * Antes de sair guarda a sessão da conta atual (se for uma das do backoffice).
+ */
+async function switchAccount({ profileId, fbUserId: want, known }) {
+  if (typeof profileId !== "string" || !PROFILE_ID.test(profileId)) throw new Error("Conta inválida.");
+  if (want != null && (typeof want !== "string" || !FB_ID.test(want))) throw new Error("Conta do Facebook inválida.");
+  const knownIds = (Array.isArray(known) ? known : []).filter((x) => typeof x === "string" && FB_ID.test(x)).slice(0, 50);
+  if (want) knownIds.push(want);
+
+  const cur = await fbUserId();
+  if (cur && want && cur === want) return { fbUserId: cur, how: "already" };
+  const login = (await savedLogins())[profileId];
+  const saved = want ? (await savedSessions())[want] : null;
+  if (!login && !saved)
+    throw new Error("Esta conta não tem login guardado. Guarde o email e a palavra-passe dela (ou entre nela à mão no Facebook).");
+
+  await snapshotSession(cur, knownIds);
+  const previous = cur ? await sessionCookies() : [];
+
+  if (saved) {
+    await clearSession();
+    await restoreSession(saved);
+    if (await sessionIsLive(want)) return { fbUserId: want, how: "session" };
+  }
+  if (!login) {
+    // A sessão guardada já não serve e não há palavra-passe: volta à conta de antes.
+    await clearSession();
+    await restoreSession(previous);
+    const sessions = await savedSessions();
+    delete sessions[want];
+    await chrome.storage.local.set({ sessions });
+    throw new Error("A sessão guardada desta conta terminou. Guarde o email e a palavra-passe dela para o Fast voltar a entrar.");
+  }
+  const id = await passwordLogin(login);
+  if (want && id !== want)
+    throw new Error(`Entrou na conta do Facebook ${id}, mas esta conta do Fast é a ${want}. Confirme o email guardado.`);
+  await snapshotSession(id, [id]);
+  return { fbUserId: id, how: "login" };
 }

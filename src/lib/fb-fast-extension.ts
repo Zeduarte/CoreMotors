@@ -14,6 +14,10 @@ export interface FastHello {
   version: string;
   paired: boolean;
   fbUserId: string | null;
+  /** Os perfis do Fast com email e palavra-passe guardados na extensão (só os ids). */
+  logins: string[];
+  /** As contas do Facebook com sessão guardada na extensão (só os ids). */
+  sessions: string[];
 }
 
 export interface FastShareResult {
@@ -40,10 +44,25 @@ type Command =
   | { type: "hello" }
   | { type: "readGroups" }
   | { type: "readPicker"; payload: { adUrl: string } }
-  | { type: "share"; payload: { adUrl: string; groupName: string; groupUrl: string | null } }
+  | {
+      type: "share";
+      payload: { adUrl: string; groupName: string; groupUrl: string | null };
+    }
   | { type: "searchGroups"; payload: { query: string; max: number } }
   | { type: "joinGroup"; payload: { query: string; groupKey: string } }
-  | { type: "setSchedules"; payload: { items: FastScheduleItem[] } };
+  | { type: "setSchedules"; payload: { items: FastScheduleItem[] } }
+  | {
+      type: "saveLogin";
+      payload: { profileId: string; email: string; password: string };
+    }
+  | {
+      type: "forgetLogin";
+      payload: { profileId: string; fbUserId: string | null };
+    }
+  | {
+      type: "switchAccount";
+      payload: { profileId: string; fbUserId: string | null; known: string[] };
+    };
 
 export class FastExtensionError extends Error {
   constructor(
@@ -64,23 +83,38 @@ function send<T>(command: Command, timeoutMs: number): Promise<T> {
       reject(
         command.type === "hello"
           ? new FastExtensionError("A extensão Fast não respondeu.", "missing")
-          : new FastExtensionError("A extensão Fast deixou de responder. Veja a janela do Facebook e tente de novo."),
+          : new FastExtensionError(
+              "A extensão Fast deixou de responder. Veja a janela do Facebook e tente de novo.",
+            ),
       );
     }, timeoutMs);
     function onMessage(e: MessageEvent) {
       if (e.source !== window || e.origin !== window.location.origin) return;
-      const data = e.data as { source?: string; id?: string; ok?: boolean; result?: T; error?: string; code?: string };
+      const data = e.data as {
+        source?: string;
+        id?: string;
+        ok?: boolean;
+        result?: T;
+        error?: string;
+        code?: string;
+      };
       if (!data || data.source !== EXT || data.id !== id) return;
       window.clearTimeout(timer);
       window.removeEventListener("message", onMessage);
       if (data.ok) resolve(data.result as T);
       else
         reject(
-          new FastExtensionError(data.error || "A extensão Fast devolveu um erro.", data.code === "not_paired" ? "not_paired" : "failed"),
+          new FastExtensionError(
+            data.error || "A extensão Fast devolveu um erro.",
+            data.code === "not_paired" ? "not_paired" : "failed",
+          ),
         );
     }
     window.addEventListener("message", onMessage);
-    window.postMessage({ source: PAGE, id, ...command }, window.location.origin);
+    window.postMessage(
+      { source: PAGE, id, ...command },
+      window.location.origin,
+    );
   });
 }
 
@@ -90,15 +124,66 @@ function send<T>(command: Command, timeoutMs: number): Promise<T> {
  * vezes antes de dizer que não está instalada.
  */
 export async function fastHello(): Promise<FastHello> {
+  let h: Partial<FastHello>;
   try {
-    return await send<FastHello>({ type: "hello" }, 3000);
+    h = await send<FastHello>({ type: "hello" }, 3000);
   } catch (e) {
     if (!(e instanceof FastExtensionError) || e.code !== "missing") throw e;
-    return send<FastHello>({ type: "hello" }, 3000);
+    h = await send<FastHello>({ type: "hello" }, 3000);
   }
+  // Uma extensão antiga (sem contas) não manda as listas.
+  return {
+    version: String(h.version ?? ""),
+    paired: !!h.paired,
+    fbUserId: h.fbUserId ?? null,
+    logins: Array.isArray(h.logins) ? h.logins : [],
+    sessions: Array.isArray(h.sessions) ? h.sessions : [],
+  };
 }
 
-export function fastReadGroups(): Promise<{ fbUserId: string; groups: ScannedGroup[] }> {
+/** Guarda o email e a palavra-passe da conta na extensão (a página não os guarda). */
+export function fastSaveLogin(
+  profileId: string,
+  email: string,
+  password: string,
+): Promise<{ saved: boolean }> {
+  return send(
+    { type: "saveLogin", payload: { profileId, email, password } },
+    10_000,
+  );
+}
+
+/** Apaga da extensão o login da conta e a sessão guardada dela. */
+export function fastForgetLogin(
+  profileId: string,
+  fbUserId: string | null,
+): Promise<{ forgotten: boolean }> {
+  return send(
+    { type: "forgetLogin", payload: { profileId, fbUserId } },
+    10_000,
+  );
+}
+
+/**
+ * Põe o Chrome na conta do perfil (repõe a sessão guardada ou entra com o
+ * login guardado). `known`: as contas do Facebook dos perfis, cuja sessão a
+ * extensão pode guardar ao sair delas.
+ */
+export function fastSwitchAccount(
+  profileId: string,
+  fbUserId: string | null,
+  known: string[],
+): Promise<{ fbUserId: string; how: "already" | "session" | "login" }> {
+  return send(
+    { type: "switchAccount", payload: { profileId, fbUserId, known } },
+    7 * 60_000,
+  );
+}
+
+export function fastReadGroups(): Promise<{
+  fbUserId: string;
+  groups: ScannedGroup[];
+}> {
   return send({ type: "readGroups" }, 4 * 60_000);
 }
 
@@ -109,25 +194,48 @@ export interface PickerGroup {
 }
 
 /** Abre o anúncio → Partilhar → Grupo e lê a lista dessa janela (os grupos onde se pode partilhar), pela ordem. */
-export function fastReadPicker(adUrl: string): Promise<{ fbUserId: string; groups: PickerGroup[] }> {
+export function fastReadPicker(
+  adUrl: string,
+): Promise<{ fbUserId: string; groups: PickerGroup[] }> {
   return send({ type: "readPicker", payload: { adUrl } }, 5 * 60_000);
 }
 
-export function fastShare(adUrl: string, groupName: string, groupUrl: string | null): Promise<FastShareResult> {
-  return send<FastShareResult>({ type: "share", payload: { adUrl, groupName, groupUrl } }, 4 * 60_000);
+export function fastShare(
+  adUrl: string,
+  groupName: string,
+  groupUrl: string | null,
+): Promise<FastShareResult> {
+  return send<FastShareResult>(
+    { type: "share", payload: { adUrl, groupName, groupUrl } },
+    4 * 60_000,
+  );
 }
 
 /** Pesquisa grupos por uma palavra-chave (o resultado passa por `cleanFoundGroups`). */
-export function fastSearchGroups(query: string, max: number): Promise<{ fbUserId: string; groups: unknown }> {
+export function fastSearchGroups(
+  query: string,
+  max: number,
+): Promise<{ fbUserId: string; groups: unknown }> {
   return send({ type: "searchGroups", payload: { query, max } }, 3 * 60_000);
 }
 
 /** Na pesquisa por `query`, carrega em «Aderir» no grupo `groupKey`. */
-export function fastJoinGroup(query: string, groupKey: string): Promise<FastJoinResult> {
-  return send<FastJoinResult>({ type: "joinGroup", payload: { query, groupKey } }, 2 * 60_000);
+export function fastJoinGroup(
+  query: string,
+  groupKey: string,
+): Promise<FastJoinResult> {
+  return send<FastJoinResult>(
+    { type: "joinGroup", payload: { query, groupKey } },
+    2 * 60_000,
+  );
 }
 
 /** Entrega à extensão os horários (ela abre a página Fast à hora certa). */
-export function fastSetSchedules(items: FastScheduleItem[]): Promise<{ saved: number }> {
-  return send<{ saved: number }>({ type: "setSchedules", payload: { items } }, 5000);
+export function fastSetSchedules(
+  items: FastScheduleItem[],
+): Promise<{ saved: number }> {
+  return send<{ saved: number }>(
+    { type: "setSchedules", payload: { items } },
+    5000,
+  );
 }

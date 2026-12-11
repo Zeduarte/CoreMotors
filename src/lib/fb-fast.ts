@@ -221,6 +221,8 @@ export interface FastAd {
   filters: FastFilters;
   /** Quantos grupos de cada vez. */
   batchSize: number;
+  /** A conta (perfil do Fast) a que o anúncio pertence. */
+  profileId: string;
 }
 
 export type FastStatus = ShareResultStatus;
@@ -344,6 +346,8 @@ export interface FastJoin {
   status: FbJoinStatus;
   reason: string;
   at: string;
+  /** A conta do Facebook que tentou aderir. */
+  fbUserId?: string | null;
 }
 
 const JOIN_STATUSES = new Set<string>([
@@ -400,6 +404,8 @@ export interface FastSchedule {
   lastRunAt: string | null;
   /** Quantos grupos (partilhar) ou adesões (aderir) faz de cada vez que corre. */
   limit: number;
+  /** A conta (perfil do Fast) em que corre. */
+  profileId: string;
 }
 
 /** O que a extensão precisa de cada horário (ela só abre a página à hora certa). */
@@ -535,7 +541,23 @@ export function overview(
 // Estado guardado (no browser)
 // ---------------------------------------------------------------------------
 
+/**
+ * Uma conta do Facebook no Fast: tem os seus anúncios, grupos e horários.
+ * O email serve só para a reconhecer; a palavra-passe (se guardada) fica só na
+ * extensão Fast, nunca aqui.
+ */
+export interface FastProfile {
+  id: string;
+  label: string;
+  email: string;
+  /** O id da conta do Facebook, conhecido depois da primeira vez que entra. */
+  fbUserId: string | null;
+  createdAt: string;
+}
+
 export interface FastState {
+  profiles: FastProfile[];
+  selectedProfileId: string | null;
   ads: FastAd[];
   /** O separador aberto: um anúncio, ou null para «Novo anúncio». */
   selectedAdId: string | null;
@@ -555,6 +577,8 @@ export interface FastState {
 export const DEFAULT_BATCH = 5;
 
 export const EMPTY_FAST_STATE: FastState = {
+  profiles: [],
+  selectedProfileId: null,
   ads: [],
   selectedAdId: null,
   accounts: {},
@@ -624,6 +648,7 @@ function cleanAd(
     createdAt: str(r.createdAt, 40) ?? new Date(0).toISOString(),
     filters: cleanFilters(r.filters, legacy.filters),
     batchSize: cleanBatch(r.batchSize, legacy.batch),
+    profileId: str(r.profileId, 80) ?? "",
   };
 }
 
@@ -747,12 +772,37 @@ function cleanJoin(raw: unknown): FastJoin | null {
     status: r.status as FbJoinStatus,
     reason: str(r.reason, 1000) ?? "",
     at: str(r.at, 40) ?? new Date(0).toISOString(),
+    fbUserId: fbId(r.fbUserId),
+  };
+}
+
+const fbId = (v: unknown): string | null =>
+  typeof v === "string" && /^\d{1,30}$/.test(v) ? v : null;
+
+const UUID = /^[0-9a-f-]{36}$/i;
+
+/** O perfil criado para os dados de antes das contas (id fixo: o estado é lido de novo a cada visita). */
+export const DEFAULT_PROFILE_ID = "00000000-0000-4000-8000-000000000001";
+
+function cleanProfile(raw: unknown): FastProfile | null {
+  const r = raw as Record<string, unknown> | null;
+  if (!r || typeof r !== "object") return null;
+  const id = str(r.id, 80);
+  if (!id || !UUID.test(id)) return null;
+  return {
+    id,
+    label: str(r.label, 60) ?? "Conta",
+    email: str(r.email, 200) ?? "",
+    fbUserId: fbId(r.fbUserId),
+    createdAt: str(r.createdAt, 40) ?? new Date(0).toISOString(),
   };
 }
 
 function cleanSchedule(
   raw: unknown,
-  adIds: ReadonlySet<string>,
+  adProfile: ReadonlyMap<string, string>,
+  profileIds: ReadonlySet<string>,
+  fallbackProfile: string | null,
 ): FastSchedule | null {
   const r = raw as Record<string, unknown> | null;
   if (!r || typeof r !== "object") return null;
@@ -769,7 +819,15 @@ function cleanSchedule(
   const adId = str(r.adId, 80);
   if (!id || !/^[0-9a-f-]{36}$/i.test(id) || !at || !weekdays.length || !kind)
     return null;
-  if (kind === "share" && (!adId || !adIds.has(adId))) return null;
+  if (kind === "share" && (!adId || !adProfile.has(adId))) return null;
+  const own = str(r.profileId, 80);
+  const profileId =
+    kind === "share"
+      ? adProfile.get(adId!)!
+      : own && profileIds.has(own)
+        ? own
+        : fallbackProfile;
+  if (!profileId) return null;
   const limit = Number(r.limit);
   return {
     id,
@@ -783,6 +841,7 @@ function cleanSchedule(
       Number.isFinite(limit) && limit >= 1
         ? Math.min(MAX_BATCH, Math.floor(limit))
         : DEFAULT_BATCH,
+    profileId,
   };
 }
 
@@ -800,10 +859,53 @@ export function parseFastState(json: string | null): FastState {
     filters: cleanFilters(raw.filters),
     batch: cleanBatch(raw.batchSize),
   };
-  const ads = (Array.isArray(raw.ads) ? raw.ads : [])
+  let ads = (Array.isArray(raw.ads) ? raw.ads : [])
     .map((a) => cleanAd(a, legacy))
     .filter((a): a is FastAd => !!a);
+  const accounts = Object.fromEntries(
+    Object.entries(
+      raw.accounts && typeof raw.accounts === "object"
+        ? (raw.accounts as Record<string, unknown>)
+        : {},
+    )
+      .map(([id, a]) => [id, cleanAccount(id, a)] as const)
+      .filter((e): e is readonly [string, FastAccount] => !!e[1]),
+  );
+  const lastFbUserId = fbId(raw.lastFbUserId);
+
+  // As contas: sem nenhuma (versão anterior), os dados que houver ficam numa «Conta principal».
+  const profiles: FastProfile[] = [];
+  const usedFb = new Set<string>();
+  for (const p of (Array.isArray(raw.profiles) ? raw.profiles : []).map(
+    cleanProfile,
+  )) {
+    if (!p || profiles.some((x) => x.id === p.id)) continue;
+    if (p.fbUserId && usedFb.has(p.fbUserId)) p.fbUserId = null;
+    if (p.fbUserId) usedFb.add(p.fbUserId);
+    profiles.push(p);
+    if (profiles.length >= 30) break;
+  }
+  if (!profiles.length && (ads.length || Object.keys(accounts).length)) {
+    const only = Object.keys(accounts);
+    profiles.push({
+      id: DEFAULT_PROFILE_ID,
+      label: "Conta principal",
+      email: "",
+      fbUserId: lastFbUserId ?? (only.length === 1 ? only[0]! : null),
+      createdAt: new Date(0).toISOString(),
+    });
+  }
+  const profileIds = new Set(profiles.map((p) => p.id));
+  const firstProfile = profiles[0]?.id ?? null;
+  ads = firstProfile
+    ? ads.map((a) =>
+        profileIds.has(a.profileId) ? a : { ...a, profileId: firstProfile },
+      )
+    : [];
   const adIds = new Set(ads.map((a) => a.id));
+  const adProfile = new Map(ads.map((a) => [a.id, a.profileId]));
+  const legacyFb =
+    profiles.length === 1 ? (profiles[0]!.fbUserId ?? lastFbUserId) : null;
   const runs: Record<string, FastRun> = {};
   const rawRuns =
     raw.runs && typeof raw.runs === "object"
@@ -812,27 +914,21 @@ export function parseFastState(json: string | null): FastState {
   for (const r of [...rawRuns, raw.current].map(cleanRun))
     if (r && adIds.has(r.adId) && !runs[r.adId]) runs[r.adId] = r;
   const selected = str(raw.selectedAdId, 80);
+  const selectedProfile = str(raw.selectedProfileId, 80);
   const joinMax = Number(raw.joinMax);
   return {
+    profiles,
+    selectedProfileId:
+      selectedProfile && profileIds.has(selectedProfile)
+        ? selectedProfile
+        : firstProfile,
     ads,
     selectedAdId:
       selected && adIds.has(selected) ? selected : (ads[0]?.id ?? null),
     // Os grupos da versão anterior (lidos de «Os teus grupos», sem conta) não passam:
     // a lista é agora a da janela de partilha, de cada conta.
-    accounts: Object.fromEntries(
-      Object.entries(
-        raw.accounts && typeof raw.accounts === "object"
-          ? (raw.accounts as Record<string, unknown>)
-          : {},
-      )
-        .map(([id, a]) => [id, cleanAccount(id, a)] as const)
-        .filter((e): e is readonly [string, FastAccount] => !!e[1]),
-    ),
-    lastFbUserId:
-      typeof raw.lastFbUserId === "string" &&
-      /^\d{1,30}$/.test(raw.lastFbUserId)
-        ? raw.lastFbUserId
-        : null,
+    accounts,
+    lastFbUserId,
     runs,
     history: (Array.isArray(raw.history) ? raw.history : [])
       .map(cleanRun)
@@ -841,6 +937,7 @@ export function parseFastState(json: string | null): FastState {
     joins: (Array.isArray(raw.joins) ? raw.joins : [])
       .map(cleanJoin)
       .filter((j): j is FastJoin => !!j)
+      .map((j) => (j.fbUserId || !legacyFb ? j : { ...j, fbUserId: legacyFb }))
       .slice(0, JOINS_LIMIT),
     joinKeywords: str(raw.joinKeywords, 500) ?? "",
     joinMax:
@@ -848,7 +945,7 @@ export function parseFastState(json: string | null): FastState {
         ? Math.min(50, Math.floor(joinMax))
         : EMPTY_FAST_STATE.joinMax,
     schedules: (Array.isArray(raw.schedules) ? raw.schedules : [])
-      .map((x) => cleanSchedule(x, adIds))
+      .map((x) => cleanSchedule(x, adProfile, profileIds, firstProfile))
       .filter((x): x is FastSchedule => !!x)
       .slice(0, 50),
   };
@@ -948,3 +1045,105 @@ export function lastResultByGroup(
 /** Nome normalizado (para comparar o que a janela mostra com o que foi guardado). */
 export const sameName = (a: string, b: string) =>
   normalizeName(a) === normalizeName(b);
+
+// ---------------------------------------------------------------------------
+// Contas (perfis): cada uma com os seus anúncios, grupos e horários
+// ---------------------------------------------------------------------------
+
+export function profileOf(
+  state: Pick<FastState, "profiles">,
+  id: string | null | undefined,
+): FastProfile | null {
+  return state.profiles.find((p) => p.id === id) ?? null;
+}
+
+/** O perfil que já usa esta conta do Facebook (outro que não `except`). */
+export function profileWithFb(
+  state: Pick<FastState, "profiles">,
+  fbUserId: string,
+  except?: string,
+): FastProfile | null {
+  return (
+    state.profiles.find((p) => p.fbUserId === fbUserId && p.id !== except) ??
+    null
+  );
+}
+
+/** Associa o perfil à conta do Facebook onde entrou (se nenhum outro perfil a usar). */
+export function bindProfile(
+  state: FastState,
+  profileId: string,
+  fbUserId: string,
+): FastState {
+  if (profileWithFb(state, fbUserId, profileId)) return state;
+  return {
+    ...state,
+    profiles: state.profiles.map((p) =>
+      p.id === profileId ? { ...p, fbUserId } : p,
+    ),
+  };
+}
+
+/** Tira a conta: os anúncios dela, as execuções e os horários (os grupos ficam guardados pela conta do Facebook). */
+export function removeProfile(state: FastState, profileId: string): FastState {
+  const gone = new Set(
+    state.ads.filter((a) => a.profileId === profileId).map((a) => a.id),
+  );
+  const profiles = state.profiles.filter((p) => p.id !== profileId);
+  const runs = Object.fromEntries(
+    Object.entries(state.runs).filter(([adId]) => !gone.has(adId)),
+  );
+  return {
+    ...state,
+    profiles,
+    selectedProfileId:
+      state.selectedProfileId === profileId
+        ? (profiles[0]?.id ?? null)
+        : state.selectedProfileId,
+    ads: state.ads.filter((a) => !gone.has(a.id)),
+    selectedAdId:
+      state.selectedAdId && gone.has(state.selectedAdId)
+        ? null
+        : state.selectedAdId,
+    runs,
+    history: state.history.filter((r) => !gone.has(r.adId)),
+    schedules: state.schedules.filter((x) => x.profileId !== profileId),
+  };
+}
+
+/**
+ * O estado visto de dentro de uma conta: só os anúncios, execuções, adesões e
+ * horários dela. Serve para mostrar e analisar; as alterações fazem-se no estado todo.
+ */
+export function scopeToProfile(
+  state: FastState,
+  profileId: string | null,
+): FastState {
+  const p = profileOf(state, profileId);
+  const ads = p ? state.ads.filter((a) => a.profileId === p.id) : [];
+  const adIds = new Set(ads.map((a) => a.id));
+  const mine = (r: FastRun) =>
+    adIds.has(r.adId) ||
+    (!!p?.fbUserId &&
+      r.fbUserId === p.fbUserId &&
+      !state.ads.some((a) => a.id === r.adId));
+  const selectedAdId =
+    state.selectedAdId === null
+      ? null
+      : adIds.has(state.selectedAdId)
+        ? state.selectedAdId
+        : (ads[0]?.id ?? null);
+  return {
+    ...state,
+    ads,
+    selectedAdId,
+    runs: Object.fromEntries(
+      Object.entries(state.runs).filter(([adId]) => adIds.has(adId)),
+    ),
+    history: state.history.filter(mine),
+    joins: p?.fbUserId
+      ? state.joins.filter((j) => j.fbUserId === p.fbUserId)
+      : [],
+    schedules: p ? state.schedules.filter((x) => x.profileId === p.id) : [],
+  };
+}

@@ -220,6 +220,70 @@ test('horários: só os válidos; partilhar exige um anúncio que exista', () =>
   assert.deepEqual(JSON.parse(JSON.stringify(ff.schedulesForExtension(s.schedules))), [{ id, at: '21:00', weekdays: [1, 3], enabled: true }]);
 });
 
+test('contas: os dados de antes ficam numa «Conta principal» com a conta do Facebook vista', () => {
+  const s = ff.parseFastState(JSON.stringify({
+    ads: [adCar],
+    lastFbUserId: '123',
+    accounts: { 123: { groups: [{ name: 'Carros usados Porto' }] } },
+    joins: [{ key: 'j1', name: 'G', url: 'https://www.facebook.com/groups/1', status: 'joined', at: '2026-12-10T10:00:00Z' }],
+    schedules: [
+      { id: '33333333-3333-4333-8333-333333333333', kind: 'share', adId: 'a1', at: '12:00', weekdays: [1] },
+      { id: '77777777-7777-4777-8777-777777777777', kind: 'join', at: '13:00', weekdays: [1] },
+    ],
+  }));
+  assert.equal(s.profiles.length, 1);
+  const p = s.profiles[0];
+  assert.equal(p.id, ff.DEFAULT_PROFILE_ID);
+  assert.equal(p.fbUserId, '123');
+  assert.equal(s.selectedProfileId, p.id);
+  assert.equal(s.ads[0].profileId, p.id);
+  assert.deepEqual(s.schedules.map((x) => x.profileId), [p.id, p.id]);
+  assert.equal(s.joins[0].fbUserId, '123');
+  assert.deepEqual(ff.parseFastState(JSON.stringify(s)), s, 'lido de novo fica igual');
+  assert.deepEqual(ff.parseFastState('{}').profiles, [], 'sem dados não cria conta');
+});
+
+test('contas: cada uma vê só os seus anúncios, horários e adesões; apagar uma não toca nas outras', () => {
+  const A = '88888888-8888-4888-8888-888888888888';
+  const B = '99999999-9999-4999-8999-999999999999';
+  const prof = (id, fb) => ({ id, label: id.slice(0, 1), email: '', fbUserId: fb, createdAt: '2026-12-01T00:00:00Z' });
+  const run = (id, adId, fb) => ({ id, number: 1, adId, adName: 'x', adUrl: adCar.url, adType: 'car', fbUserId: fb, startedAt: '2026-12-10T10:00:00Z', endedAt: null,
+    entries: [{ groupKey: 'c1', groupName: 'Carros', groupUrl: null, status: 'confirmed', reason: '', at: '2026-12-10T10:01:00Z' }] });
+  let s = {
+    ...ff.EMPTY_FAST_STATE,
+    profiles: [prof(A, '111'), prof(B, null)],
+    selectedProfileId: A,
+    ads: [{ ...adCar, id: 'a1', profileId: A }, { ...adCar, id: 'b1', profileId: B }],
+    selectedAdId: 'b1',
+    runs: { a1: run('r1', 'a1', '111'), b1: run('r2', 'b1', null) },
+    joins: [{ key: 'j', name: 'G', url: 'https://www.facebook.com/groups/1', query: '', status: 'joined', reason: '', at: '2026-12-10T10:00:00Z', fbUserId: '111' }],
+    schedules: [
+      { id: '33333333-3333-4333-8333-333333333333', kind: 'share', adId: 'a1', at: '12:00', weekdays: [1], enabled: true, lastRunAt: null, limit: 5, profileId: A },
+      { id: '44444444-4444-4444-8444-444444444444', kind: 'join', adId: null, at: '13:00', weekdays: [1], enabled: true, lastRunAt: null, limit: 5, profileId: B },
+    ],
+  };
+  const a = ff.scopeToProfile(s, A);
+  assert.deepEqual(a.ads.map((x) => x.id), ['a1']);
+  assert.equal(a.selectedAdId, 'a1', 'o anúncio aberto de outra conta passa para o primeiro desta');
+  assert.deepEqual(Object.keys(a.runs), ['a1']);
+  assert.equal(a.schedules.length, 1);
+  assert.equal(a.joins.length, 1);
+  const b = ff.scopeToProfile(s, B);
+  assert.deepEqual(b.ads.map((x) => x.id), ['b1']);
+  assert.equal(b.joins.length, 0);
+
+  assert.equal(ff.bindProfile(s, B, '111'), s, 'uma conta do Facebook não fica em dois perfis');
+  s = ff.bindProfile(s, B, '222');
+  assert.equal(ff.profileOf(s, B).fbUserId, '222');
+
+  const gone = ff.removeProfile(s, A);
+  assert.deepEqual(gone.profiles.map((p) => p.id), [B]);
+  assert.equal(gone.selectedProfileId, B);
+  assert.deepEqual(gone.ads.map((x) => x.id), ['b1']);
+  assert.deepEqual(Object.keys(gone.runs), ['b1']);
+  assert.deepEqual(gone.schedules.map((x) => x.profileId), [B]);
+});
+
 // ---------------------------------------------------------------------------
 // Extensão Fast
 // ---------------------------------------------------------------------------
@@ -257,7 +321,7 @@ async function bootFast({ origins = [] } = {}) {
 await test('extensão Fast: só sites autorizados e só links do Facebook', async () => {
   const site = 'https://coremotors.example';
   const off = await bootFast();
-  assert.deepEqual(await off.send({ type: 'hello' }, site), { ok: true, result: { version: '0.1.0', paired: false, fbUserId: null } });
+  assert.deepEqual(await off.send({ type: 'hello' }, site), { ok: true, result: { version: '0.1.0', paired: false, fbUserId: null, logins: [], sessions: [] } });
   assert.equal((await off.send({ type: 'share', payload: {} }, site)).code, 'not_paired');
 
   const on = await bootFast({ origins: [site] });
@@ -283,6 +347,59 @@ await test('extensão Fast: guarda os horários e abre a página Fast à hora ce
   assert.deepEqual(opened, [`${site}/admin/partilhas/fast?auto=${sid}`]);
   await vm.runInNewContext('tick()', ext.ctx);
   assert.equal(opened.length, 1, 'uma vez por dia');
+});
+
+await test('extensão Fast: o login fica só na extensão; a página só vê que existe', async () => {
+  const site = 'https://coremotors.example';
+  const pid = '66666666-6666-4666-8666-666666666666';
+  const off = await bootFast();
+  assert.equal((await off.send({ type: 'saveLogin', payload: { profileId: pid, email: 'a@b.pt', password: 'x' } }, site)).code, 'not_paired');
+  assert.equal(off.store.logins, undefined);
+
+  const ext = await bootFast({ origins: [site] });
+  assert.equal((await ext.send({ type: 'saveLogin', payload: { profileId: 'curto', email: 'a@b.pt', password: 'x' } }, site)).ok, false);
+  assert.equal((await ext.send({ type: 'saveLogin', payload: { profileId: pid, email: 'a@b.pt', password: 'segredo' } }, site)).ok, true);
+  assert.equal(ext.store.logins[pid].password, 'segredo');
+  const hello = await ext.send({ type: 'hello' }, site);
+  assert.deepEqual(hello.result.logins, [pid]);
+  assert.doesNotMatch(JSON.stringify(hello), /segredo|a@b\.pt/);
+  await ext.send({ type: 'forgetLogin', payload: { profileId: pid, fbUserId: null } }, site);
+  assert.deepEqual(ext.store.logins, {});
+});
+
+await test('extensão Fast: mudar de conta repõe a sessão guardada e guarda a da conta que sai', async () => {
+  const site = 'https://coremotors.example';
+  const pid = '66666666-6666-4666-8666-666666666666';
+  const ext = await bootFast({ origins: [site] });
+  const jar = new Map([
+    ['c_user', { name: 'c_user', value: '111', domain: '.facebook.com', path: '/', hostOnly: false }],
+    ['xs', { name: 'xs', value: 'sessaoA', domain: '.facebook.com', path: '/', hostOnly: false }],
+    ['datr', { name: 'datr', value: 'aparelho', domain: '.facebook.com', path: '/', hostOnly: false }],
+  ]);
+  const c = ext.ctx.chrome;
+  c.cookies.get = async ({ name }) => jar.get(name) ?? null;
+  c.cookies.getAll = async () => [...jar.values()];
+  c.cookies.remove = async ({ name }) => jar.delete(name);
+  c.cookies.set = async (d) => jar.set(d.name, { ...d, domain: d.domain ?? 'www.facebook.com' });
+  c.windows.create = async () => ({ id: 1, tabs: [{ id: 7 }] });
+  c.tabs.get = async () => ({ id: 7, status: 'complete', url: 'https://www.facebook.com/' });
+  ext.store.sessions = { 222: [
+    { name: 'c_user', value: '222', domain: '.facebook.com', path: '/', hostOnly: false },
+    { name: 'xs', value: 'sessaoB', domain: '.facebook.com', path: '/', hostOnly: false },
+  ] };
+
+  // Já na conta certa: nada muda.
+  assert.deepEqual((await ext.send({ type: 'switchAccount', payload: { profileId: pid, fbUserId: '111', known: ['111'] } }, site)).result, { fbUserId: '111', how: 'already' });
+  // Sem login nem sessão da conta pedida: recusa, sem sair da atual.
+  const none = await ext.send({ type: 'switchAccount', payload: { profileId: pid, fbUserId: '333', known: [] } }, site);
+  assert.match(none.error, /login guardado/);
+  assert.equal(jar.get('c_user').value, '111');
+
+  const r = await ext.send({ type: 'switchAccount', payload: { profileId: pid, fbUserId: '222', known: ['111', '222'] } }, site);
+  assert.deepEqual(r.result, { fbUserId: '222', how: 'session' });
+  assert.equal(jar.get('c_user').value, '222');
+  assert.equal(jar.get('datr').value, 'aparelho', 'o cookie do aparelho fica');
+  assert.deepEqual(ext.store.sessions['111'].map((x) => x.value).sort(), ['111', 'sessaoA']);
 });
 
 test('a ponte Fast usa mensagens próprias (não colide com a extensão Low)', async () => {

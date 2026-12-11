@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
   "name": "CoreMotors Partilhas Fast",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Partilha um anúncio do Facebook nos seus grupos, grupo a grupo, comandada pelo separador Partilhas → Fast do backoffice CoreMotors.",
   "minimum_chrome_version": "116",
   "permissions": ["activeTab", "scripting", "cookies", "storage", "alarms"],
-  "host_permissions": ["https://www.facebook.com/*", "https://web.facebook.com/*"],
+  "host_permissions": ["https://www.facebook.com/*", "https://web.facebook.com/*", "https://*.facebook.com/*"],
   "background": { "service_worker": "background.js" },
   "action": { "default_popup": "popup.html", "default_title": "CoreMotors Partilhas Fast" },
   "content_scripts": [
