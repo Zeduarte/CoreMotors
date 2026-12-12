@@ -64,7 +64,7 @@ export default async function FichaPage({ params }: { params: Params }) {
     ["Portas", !isMoto && vehicle.doors ? String(vehicle.doors) : null],
     ["Lugares", vehicle.seats ? String(vehicle.seats) : null],
     ["Nº de donos", vehicle.owners ? String(vehicle.owners) : null],
-    ["Livro de revisões", vehicle.serviceBook ? "Sim" : null],
+    ["Livro de revisões completo", vehicle.serviceBook ? "Histórico completo na marca" : null],
     [
       "Garantia",
       vehicle.warrantyMonths ? `${vehicle.warrantyMonths} meses` : null,

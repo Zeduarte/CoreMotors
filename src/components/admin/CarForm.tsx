@@ -761,6 +761,7 @@ export function CarForm({
                 {...register("service_book")}
               />
               Livro de revisões completo
+              <span className="text-paper/50">· Histórico completo na marca</span>
             </label>
           </div>
         </Grid>
