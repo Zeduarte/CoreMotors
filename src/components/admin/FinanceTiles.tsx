@@ -84,15 +84,13 @@ export function FinanceTiles({
 
       <PopupTile
         icon="📈"
-        label={marginLabel}
+        label="Margem"
         value={margin == null ? "—" : formatPrice(margin)}
         tone={margin == null ? "muted" : margin >= 0 ? "good" : "bad"}
         hint={
           margin == null
             ? marginHint(f.purchase, price)
-            : f.days != null
-              ? `${f.days} dias em stock`
-              : undefined
+            : `${f.actual != null ? "Realizada" : "Prevista"}${f.days != null ? ` · ${f.days} dias` : ""}`
         }
         title={marginLabel}
       >
