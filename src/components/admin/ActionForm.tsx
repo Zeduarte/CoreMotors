@@ -3,7 +3,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { submitActionForm, type ActionResult } from "@/lib/action-form";
-import { usePopupClose } from "./Popup";
+import { usePopupClose } from "@/components/admin/Popup";
 export function ActionForm({ action, children, label = "Guardar", confirm, className = "card space-y-4 p-5", success = "Guardado.", danger = false, closeOnSuccess = false }: {
   action: (data: FormData) => Promise<ActionResult>;
   children?: React.ReactNode; label?: string; confirm?: string; className?: string;
