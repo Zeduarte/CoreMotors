@@ -1,7 +1,7 @@
 import { ActionForm, Field } from "./ActionForm";
 import { PopupTile } from "./Popup";
 import { VehicleRateForm } from "./VehicleRateForm";
-import { DeleteCostButton } from "./DeleteCostButton";
+import { ExpenseRow } from "./ExpenseRow";
 import { addVehicleCost, saveFinancials } from "@/lib/actions/operations";
 import { COST_LABELS, marginHint } from "@/lib/operations";
 import { formatPrice } from "@/lib/format";
@@ -64,7 +64,7 @@ export function FinanceTiles({
             : "Sem despesas · toque para juntar"
         }
         title="Despesas"
-        subtitle={`Total ${formatPrice(f.total)} — entra na margem.`}
+        subtitle={`Total ${formatPrice(f.total)} — toque numa despesa para a corrigir.`}
       >
         <ExpensesManager carId={carId} f={f} />
       </PopupTile>
@@ -142,18 +142,10 @@ function ExpensesManager({ carId, f }: { carId: string; f: VehicleFinance }) {
           </li>
         )}
         {f.expenses.map((c) => (
-          <li key={c.id} className="flex items-center justify-between gap-3 px-4 py-3">
-            <div className="min-w-0">
-              <p className="truncate">{c.description}</p>
-              <p className="text-xs text-paper/50">
-                {COST_LABELS[c.category] ?? c.category} · {day(c.incurred_on)}
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <span className="font-medium">{formatPrice(Number(c.amount))}</span>
-              <DeleteCostButton id={c.id} label={c.description} />
-            </div>
-          </li>
+          <ExpenseRow
+            key={c.id}
+            cost={{ id: c.id, description: c.description, category: c.category, amount: Number(c.amount), incurred_on: c.incurred_on }}
+          />
         ))}
         {!f.expenses.length && f.labourCost === 0 && (
           <li className="px-4 py-6 text-center text-sm text-paper/50">Ainda sem despesas.</li>
