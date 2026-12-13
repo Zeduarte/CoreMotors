@@ -4,6 +4,7 @@ import { revalidateTag } from "next/cache";
 import { revalidatePublic } from "@/lib/public-cache";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/admin-queries";
+import { canAccess } from "@/lib/permissions";
 import { mergeBadges } from "@/lib/badges";
 import { SITE_MODES, typesOfMode, type SiteMode } from "@/lib/site-types";
 import { EMPTY_SOCIAL, SOCIAL_LABEL, SOCIAL_NETWORKS, normalizeSocial, type SocialNetwork } from "@/lib/social";
@@ -32,7 +33,9 @@ export interface SettingsResult {
 
 async function requireAdmin(): Promise<boolean> {
   const profile = await getCurrentProfile();
-  return profile?.role === "admin";
+  // Administrador e com o separador Definições (um admin só tem o que o dono
+  // lhe der).
+  return profile?.role === "admin" && canAccess(profile.role, profile.allowed_sections, "definicoes");
 }
 
 /**
@@ -149,6 +152,22 @@ export async function saveSiteSettings(input: unknown): Promise<SettingsResult> 
   if (error) {
     console.error("saveSiteSettings:", error.message);
     return { ok: false, error: error.message };
+  }
+
+  // O ícone do separador grava-se à parte: numa base de dados sem a 0062 a
+  // marca continua a gravar-se, e só o ícone pede a migração.
+  if (parsed.data.favicon_url !== undefined) {
+    const { error: favErr } = await supabase
+      .from("site_settings")
+      .update({ favicon_url: parsed.data.favicon_url })
+      .eq("id", 1);
+    if (favErr) {
+      const hint = /favicon_url/.test(favErr.message)
+        ? "A marca foi guardada, mas o ícone do separador precisa da migração 0062_favicon_permissoes.sql no Supabase."
+        : favErr.message;
+      afterBrandingSaved();
+      return { ok: false, error: hint };
+    }
   }
 
   // A marca aparece em todo o site → invalida a cache e revalida as páginas.

@@ -33,6 +33,16 @@ export async function requireAdmin(): Promise<ProfileRow> {
 }
 
 /**
+ * Gerir utilizadores: administrador com o separador Utilizadores (um admin só
+ * tem os separadores que o dono da conta lhe der; o dono tem sempre todos).
+ */
+export async function requireUsersAdmin(): Promise<ProfileRow> {
+  const profile = await requireAdmin();
+  if (!canAccess(profile.role, profile.allowed_sections, "utilizadores")) redirect("/admin");
+  return profile;
+}
+
+/**
  * Só o acesso core (o dono da conta, `profiles.is_owner`): o separador Gestão
  * (a versão do site). Não é uma permissão que se dê em Utilizadores — nem um
  * administrador a tem. Sem sessão → login; outro utilizador → Dashboard.

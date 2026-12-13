@@ -334,6 +334,7 @@ type SiteSettingsRow = {
   id: number;
   company_name: string;
   logo_url: string | null;
+  favicon_url: string | null;
   tagline: string | null;
   accent: string;
   accent_soft: string;
@@ -362,6 +363,7 @@ type SiteSettingsInsert = {
   id?: number;
   company_name?: string;
   logo_url?: string | null;
+  favicon_url?: string | null;
   tagline?: string | null;
   accent?: string;
   accent_soft?: string;

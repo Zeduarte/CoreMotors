@@ -4,7 +4,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { getDashboardStats } from "@/lib/admin-queries";
 import { allRows } from "@/lib/pagination";
 import { daysInStock, margin } from "@/lib/operations";
-import { canAccess, type Section } from "@/lib/permissions";
+import { canAccess, hasPerk, type Section } from "@/lib/permissions";
 import { filterByVehicleType } from "@/lib/vehicle-context";
 import {
   date,
@@ -32,6 +32,10 @@ type CarLite = { id: string; make: string; model: string; license_plate: string 
  * ou o por defeito).
  */
 async function margins(supabase: Db, cars: CarLite[]) {
+  // Aquisição e margens: permissões à parte, como na página (desligadas por defeito).
+  const me = await getCurrentProfile();
+  const seePurchase = hasPerk(me, "aquisicao");
+  const seeMargin = hasPerk(me, "margem");
   const ids = new Set(cars.map((c) => c.id));
   const [fin, costs, tasks, settings] = await Promise.all([
     allRows((a, b) => supabase.from("vehicle_financials").select("*").order("car_id").range(a, b)),
@@ -60,7 +64,7 @@ async function margins(supabase: Db, cars: CarLite[]) {
       estado: STATUS_LABELS[c.status] ?? c.status,
       data_aquisicao: f?.acquired_on ?? null,
       dias_em_stock: daysInStock(f?.acquired_on ?? null, f?.sold_on ?? null),
-      preco_compra: purchase,
+      preco_compra: seePurchase ? purchase : null,
       gastos: manual,
       horas_oficina: money(hours),
       mao_de_obra: labour,
@@ -68,8 +72,8 @@ async function margins(supabase: Db, cars: CarLite[]) {
       preco_anunciado: c.price,
       preco_venda: sale,
       vendida_em: f?.sold_on ?? null,
-      margem_prevista: margin(purchase, total, c.price),
-      margem_realizada: margin(purchase, total, sale),
+      margem_prevista: seeMargin ? margin(purchase, total, c.price) : null,
+      margem_realizada: seeMargin ? margin(purchase, total, sale) : null,
     };
   });
 }

@@ -564,7 +564,7 @@ test('SEO listings share a real photo (never the SVG drawing), else the site ima
 
 test('root metadata: the company name from Settings in titles and og:site_name; no site-wide og:url', async () => {
   const layout = load('src/app/layout.tsx', {
-    '@/lib/queries': { getBranding: async () => ({ companyName: 'CoreMotors' }), getSiteVehicleTypes: async () => ['car', 'motorcycle'] },
+    '@/lib/queries': { getBranding: async () => ({ companyName: 'CoreMotors' }), getFavicon: async () => null, getSiteVehicleTypes: async () => ['car', 'motorcycle'] },
     '@/components/site/SiteRuntime': { SiteRuntime: () => null },
     'next/font/local': { default: () => ({ variable: 'f' }) },
     './globals.css': {},

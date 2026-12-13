@@ -9,6 +9,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 const require=createRequire(import.meta.url);
 const car='10000000-0000-4000-8000-000000000001',lead='20000000-0000-4000-8000-000000000001';
 let role='admin';
+// O dono vê sempre a aquisição e as margens; os outros só com essas permissões.
+let owner=true;
 let pathname='/inventario';
 const fixtures={
  cars:[{id:car,make:'BMW',model:'320',license_plate:'AA-00-AA',price:25000,status:'published'}],
@@ -35,7 +37,7 @@ function load(file){file=resolve(file);if(cache.has(file))return cache.get(file)
   if(id==='@/lib/supabase/server')return {createClient:async()=>db};
   // O tipo de site (Definições → Tipo de site): carros e motas, como de fábrica.
   if(id==='@/lib/site-types-query')return {getSiteVehicleTypes:async()=>['car','motorcycle']};
-  if(id==='@/lib/guard')return {requireSection:async()=>({id:'me',role,allowed_sections:null})};
+  if(id==='@/lib/guard')return {requireSection:async()=>({id:'me',role,allowed_sections:null,is_owner:owner})};
   if(id.startsWith('@/lib/actions/'))return new Proxy({}, {get:()=>async()=>({ok:true})});
   if(id==='sonner')return {toast:{success(){}}};
   if(id.startsWith('@/')||id.startsWith('.')){
@@ -69,6 +71,17 @@ await test('seller can follow up and reserve but cannot access finance sale cont
 await test('financial detail shows recorded costs and does not fabricate realized margin',async()=>{
  role='admin';const html=await render('src/app/admin/(dashboard)/financeiro/[id]/page.tsx',{params:Promise.resolve({id:car})});
  assert.ok(html.includes('Travões'));assert.ok(html.includes('Venda por concluir'));assert.ok(html.includes('Adicionar custo'));
+});
+await test('finance detail: without the acquisition and margin permissions, an admin sees neither',async()=>{
+ role='admin';owner=false;
+ try{
+  const html=await render('src/app/admin/(dashboard)/financeiro/[id]/page.tsx',{params:Promise.resolve({id:car})});
+  assert.ok(html.includes('Adicionar custo'),'os custos continuam');
+  for(const text of ['Margem prevista','Margem realizada','Preço de aquisição','name="purchase_price"'])assert.ok(!html.includes(text),text);
+  const list=await render('src/app/admin/(dashboard)/financeiro/page.tsx',{searchParams:Promise.resolve({})});
+  assert.ok(list.includes('Custos'));
+  for(const text of ['Aquisição','Margem prevista'])assert.ok(!list.includes(text),text);
+ }finally{owner=true;}
 });
 await test('preparation surface shows waiting parts with editable checklist',async()=>{
  const Panel=load('src/components/admin/PreparationPanel.tsx').PreparationPanel;

@@ -1,4 +1,4 @@
--- Que migrações já estão aplicadas nesta base de dados? (0001 → 0061)
+-- Que migrações já estão aplicadas nesta base de dados? (0001 → 0062)
 --
 -- Cole isto no Supabase → SQL Editor e carregue em Run. Cada linha diz se a
 -- migração está aplicada, pela presença de algo que só ela cria; a última
@@ -192,7 +192,11 @@ with m(migracao, aplicada) as (values
   ('0061_iuc_inspecao',
     exists (select 1 from information_schema.columns
             where table_schema = 'public' and table_name = 'cars' and column_name = 'iuc_due')
-    and to_regprocedure('public.queue_whatsapp_deadlines(timestamptz)') is not null)
+    and to_regprocedure('public.queue_whatsapp_deadlines(timestamptz)') is not null),
+  ('0062_favicon_permissoes',
+    exists (select 1 from information_schema.columns
+            where table_schema = 'public' and table_name = 'site_settings' and column_name = 'favicon_url')
+    and to_regprocedure('public.has_perk(text)') is not null)
 )
 select migracao, estado from (
   select migracao, case when aplicada then 'aplicada' else 'FALTA' end as estado

@@ -302,6 +302,32 @@ const fetchLegal = unstable_cache(
   { tags: ["branding"], revalidate: 300 },
 );
 
+/**
+ * O ícone do separador do browser (Definições → Marca), já em endereço
+ * público. `null` = o ícone de sempre (/icon.svg). Numa base de dados sem a
+ * 0062 a coluna não existe: fica o de sempre.
+ */
+const fetchFavicon = unstable_cache(
+  async (): Promise<string | null> => {
+    const { data, error } = await supabasePublic
+      .from("site_settings")
+      .select("favicon_url")
+      .eq("id", 1)
+      .maybeSingle();
+    if (error) {
+      if (error.code === "42703" || /favicon_url/.test(error.message)) return null;
+      throw new Error(error.message);
+    }
+    return data?.favicon_url ? publicMediaUrl(data.favicon_url) : null;
+  },
+  ["site-favicon"],
+  { tags: ["branding"], revalidate: 300 },
+);
+
+export async function getFavicon(): Promise<string | null> {
+  return safely("getFavicon", fetchFavicon, null);
+}
+
 export async function getLegal(): Promise<LegalInfo> {
   return safely("getLegal", fetchLegal, EMPTY_LEGAL);
 }

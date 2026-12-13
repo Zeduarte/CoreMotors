@@ -329,16 +329,22 @@ export async function getSiteSettings(): Promise<{
   pixel_id: string | null;
   reservation_enabled: boolean;
   deposit_amount: number;
+  /** `null` também numa base de dados sem a 0062. */
+  favicon_url: string | null;
 }> {
   const supabase = await createClient();
-  const { data } = await supabase
-    .from("site_settings")
-    .select(
-      "company_name, logo_url, tagline, accent, accent_soft, ga4_id, pixel_id, reservation_enabled, deposit_amount",
-    )
-    .eq("id", 1)
-    .maybeSingle();
+  const [{ data }, fav] = await Promise.all([
+    supabase
+      .from("site_settings")
+      .select(
+        "company_name, logo_url, tagline, accent, accent_soft, ga4_id, pixel_id, reservation_enabled, deposit_amount",
+      )
+      .eq("id", 1)
+      .maybeSingle(),
+    supabase.from("site_settings").select("favicon_url").eq("id", 1).maybeSingle(),
+  ]);
   return {
+    favicon_url: fav.error ? null : (fav.data?.favicon_url ?? null),
     company_name: data?.company_name ?? "CoreMotors",
     logo_url: data?.logo_url ?? null,
     tagline: data?.tagline ?? null,

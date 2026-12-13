@@ -14,7 +14,7 @@ import {
 import { returnVehicleToWorkshop } from "@/lib/actions/workshop";
 import { BODY_TYPES, CAR_STATUSES, CHANNEL_IDS, FUEL_TYPES, LISTING_STATUSES, TRANSMISSIONS } from "@/lib/schemas";
 import { publicMediaUrl } from "@/lib/storage";
-import { canAccess } from "@/lib/permissions";
+import { canAccess, hasPerk } from "@/lib/permissions";
 import {
   check,
   date,
@@ -235,7 +235,11 @@ export function registerViaturas(server: McpServer) {
         fotos: (media.data ?? []).map((m) => ({ id: m.id, tipo: m.kind, url: publicMediaUrl(m.storage_path), capa: m.is_cover, posicao: m.position, alt: m.alt })),
         anuncios: listings.data ?? [],
         financeiro: finance
-          ? { ...(fin.data ?? {}), custos_registados: (costs.data ?? []).reduce((n, c) => n + Number(c.amount), 0) }
+          ? {
+              ...(fin.data ?? {}),
+              // O valor de aquisição só para quem tem essa permissão.
+              ...(hasPerk(me, "aquisicao") ? {} : { purchase_price: null }),
+              custos_registados: (costs.data ?? []).reduce((n, c) => n + Number(c.amount), 0) }
           : "sem acesso a Custos e margens",
       };
     },

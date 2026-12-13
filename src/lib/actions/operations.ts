@@ -3,6 +3,7 @@ import { z } from "zod";
 import { revalidatePublic } from "@/lib/public-cache";
 import { createClient } from "@/lib/supabase/server";
 import { requireSection } from "@/lib/guard";
+import { hasPerk } from "@/lib/permissions";
 import { worklogHours } from "@/lib/operations";
 import { deliverNotificationsSoon } from "@/lib/notifications-kick";
 import { carsWithExpiredReservations, queueOlxSync } from "@/lib/olx/queue";
@@ -70,6 +71,8 @@ export async function addLeadActivity(data: FormData) {
 }
 export async function saveFinancials(data: FormData) {
   const me = await requireSection("financeiro");
+  // Lançar o valor de aquisição é uma permissão à parte (desligada por defeito).
+  if (!hasPerk(me, "aquisicao")) return {ok:false,error:"Sem permissão para o valor de aquisição."};
   const parsed = z.object({car_id: uuid, acquired_on: optionalDate, purchase_price: optionalMoney}).safeParse(Object.fromEntries(data));
   if (!parsed.success) return {ok:false,error:"Verifique a data e o preço de aquisição."};
   const db = await createClient();

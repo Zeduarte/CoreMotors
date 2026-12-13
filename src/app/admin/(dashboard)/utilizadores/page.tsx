@@ -1,5 +1,5 @@
 import { getProfiles } from "@/lib/admin-queries";
-import { requireAdmin } from "@/lib/guard";
+import { requireUsersAdmin } from "@/lib/guard";
 import { UsersManager, type UserItem, type UserInvite } from "@/components/admin/UsersManager";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { inviteState } from "@/lib/user-invites";
@@ -31,7 +31,7 @@ async function openInvites(): Promise<Map<string, UserInvite>> {
 }
 
 export default async function UsersPage() {
-  const me = await requireAdmin();
+  const me = await requireUsersAdmin();
 
   const [profiles, invites] = await Promise.all([getProfiles(), openInvites()]);
   const users: UserItem[] = profiles.map((p) => ({

@@ -5,7 +5,8 @@
  *  - Só administradores criam, gerem e apagam utilizadores. Outro
  *    administrador só é gerido pelo dono da conta.
  *  - Cada utilizador tem acesso a um conjunto de "separadores" (sections). O
- *    admin vê sempre todos. Para chefe/vendedor, os acessos vêm de
+ *    dono da conta vê sempre todos; um admin, os que o dono lhe deu (sem
+ *    escolha feita, todos). Para chefe/vendedor, os acessos vêm de
  *    `allowed_sections` (definido por um administrador) ou, se estiver vazio,
  *    dos defaults do papel. Os separadores de ADMIN_ONLY nunca se concedem.
  *  - A hierarquia continua a contar para as férias (canDecideLeaveFor).
@@ -100,12 +101,20 @@ export const PERSONAL: Section = "horas";
  */
 export const ADMIN_ONLY: Section[] = ["utilizadores"];
 
-/** Separadores efetivos de um utilizador. Admin → todos. */
+/**
+ * Separadores efetivos de um utilizador. Um administrador tem os que o dono
+ * da conta lhe deu (`allowed_sections`); sem escolha feita (contas antigas),
+ * todos. O dono (`is_owner`) nunca é limitado: a sua lista fica sempre vazia.
+ */
 export function effectiveSections(
   role: string,
   allowed?: string[] | null,
 ): Section[] {
-  if (role === "admin") return ALL_SECTIONS;
+  if (role === "admin") {
+    if (!allowed || !allowed.length) return ALL_SECTIONS;
+    const picked = ALL_SECTIONS.filter((s) => s === ALWAYS || s === PERSONAL || allowed.includes(s));
+    return picked;
+  }
   // O mecânico é um caso especial: só a Oficina (e as suas Horas), sem forçar
   // o dashboard.
   if (role === "mecanico") return ["oficina", PERSONAL];
@@ -117,6 +126,28 @@ export function effectiveSections(
   ).filter((s) => !ADMIN_ONLY.includes(s));
   const withDashboard = base.includes(ALWAYS) ? base : [ALWAYS, ...base];
   return withDashboard.includes(PERSONAL) ? withDashboard : [...withDashboard, PERSONAL];
+}
+
+/**
+ * Permissões que não são separadores: ver (e lançar) o valor de aquisição e
+ * ver as margens. Guardam-se também em `allowed_sections` e vêm DESLIGADAS
+ * por defeito para toda a gente, administradores incluídos; só o dono as tem
+ * sempre.
+ */
+export type Perk = "aquisicao" | "margem";
+
+export const PERKS: { key: Perk; label: string; hint: string }[] = [
+  { key: "aquisicao", label: "Valor de aquisição", hint: "Ver e lançar o preço de compra das viaturas." },
+  { key: "margem", label: "Margens", hint: "Ver a margem prevista e a realizada." },
+];
+
+export function hasPerk(
+  profile: { allowed_sections?: string[] | null; is_owner?: boolean | null } | null | undefined,
+  perk: Perk,
+): boolean {
+  if (!profile) return false;
+  if (profile.is_owner) return true;
+  return (profile.allowed_sections ?? []).includes(perk);
 }
 
 /** O utilizador tem acesso a um separador? */
