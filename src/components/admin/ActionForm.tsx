@@ -3,14 +3,18 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { submitActionForm, type ActionResult } from "@/lib/action-form";
-export function ActionForm({ action, children, label = "Guardar", confirm, className = "card space-y-4 p-5", success = "Guardado.", danger = false }: {
+import { usePopupClose } from "@/components/admin/Popup";
+export function ActionForm({ action, children, label = "Guardar", confirm, className = "card space-y-4 p-5", success = "Guardado.", danger = false, closeOnSuccess = false }: {
   action: (data: FormData) => Promise<ActionResult>;
   children?: React.ReactNode; label?: string; confirm?: string; className?: string;
   /** O aviso quando corre bem — nem todas as ações guardam alguma coisa. */
   success?: string;
   /** Botão vermelho (ações que apagam). */
   danger?: boolean;
+  /** Dentro de um popup: fecha-o quando grava. */
+  closeOnSuccess?: boolean;
 }) {
+  const closePopup = usePopupClose();
   const [pending, start] = useTransition();
   const [error, setError] = useState("");
   const router = useRouter();
@@ -35,6 +39,7 @@ export function ActionForm({ action, children, label = "Guardar", confirm, class
         reset: () => form.reset(),
         onSuccess: (result) => {
           toast.success(success);
+          if (closeOnSuccess) closePopup?.();
           if (result.redirect) router.push(result.redirect);
           else router.refresh();
         },

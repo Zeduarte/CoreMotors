@@ -303,6 +303,8 @@ export const siteSettingsSchema = z.object({
   company_name: z.string().trim().min(1, "Indique o nome da empresa").max(60),
   tagline: z.string().trim().max(160).optional().or(z.literal("")),
   logo_url: z.string().trim().max(400).nullable().optional(),
+  /** O ícone do separador do browser (0062). `undefined` = não mexer. */
+  favicon_url: z.string().trim().max(400).nullable().optional(),
   accent: hexColor.default("#E8B15A"),
   accent_soft: hexColor.default("#C8934A"),
 });

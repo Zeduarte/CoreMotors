@@ -254,7 +254,8 @@ test("backoffice uploads: the server picks the path; only car folders and image/
   const guards = [];
   const U = loader({
     "@/lib/guard": {
-      requireSection: async (s) => guards.push(s),
+      // Viaturas, ou a Oficina com a viatura «Na oficina» (0063).
+      requireMediaEditor: async (id) => guards.push(`media:${id}`),
       requireCarsAccess: async (ids) => guards.push(...ids),
       requireAdmin: async () => ({ id: "admin" }),
     },
@@ -263,7 +264,7 @@ test("backoffice uploads: the server picks the path; only car folders and image/
   const files = [{ ext: "jpg", contentType: "image/jpeg" }, { ext: "mp4", contentType: "video/mp4" }];
   await withEnv({ NEXT_PUBLIC_MEDIA_STORAGE: "supabase", NEXT_PUBLIC_SUPABASE_URL: "https://abc.supabase.co" }, async () => {
     assert.deepEqual(await U.getUploadTargets({ scope: "car", carId: car, files }), { ok: true, mode: "supabase" });
-    assert.deepEqual(guards, ["carros", car]);
+    assert.deepEqual(guards, [`media:${car}`, car]);
   });
   await withEnv({ ...r2Env(), NEXT_PUBLIC_MEDIA_STORAGE: "r2" }, async () => {
     const r = await U.getUploadTargets({ scope: "car", carId: car, files });

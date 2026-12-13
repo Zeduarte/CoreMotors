@@ -6,17 +6,24 @@ import {
   ADMIN_THEME_COLOR,
 } from "@/lib/admin-pwa";
 import { PwaRegister } from "@/components/admin/PwaRegister";
+import { getFavicon } from "@/lib/queries";
 
 // O backoffice nunca deve ser indexado. Tem o seu próprio manifest (app
 // instalável que abre em /admin), que substitui o do site nestas páginas.
-export const metadata: Metadata = {
-  title: "Backoffice",
-  robots: { index: false, follow: false },
-  manifest: ADMIN_MANIFEST_URL,
-  icons: {
-    icon: [{ url: ADMIN_ICONS.icon192, sizes: "192x192", type: "image/png" }],
-  },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  // O ícone do separador escolhido em Definições → Marca, se houver.
+  const favicon = await getFavicon();
+  return {
+    title: "Backoffice",
+    robots: { index: false, follow: false },
+    manifest: ADMIN_MANIFEST_URL,
+    icons: {
+      icon: favicon
+        ? [{ url: favicon }]
+        : [{ url: ADMIN_ICONS.icon192, sizes: "192x192", type: "image/png" }],
+    },
+  };
+}
 
 // `viewport-fit=cover`: em modo app, o conteúdo ocupa o ecrã todo (incluindo a
 // zona do notch) e cada barra afasta-se com os safe-area insets.

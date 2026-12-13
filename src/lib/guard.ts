@@ -22,6 +22,22 @@ export async function requireSection(section: Section): Promise<ProfileRow> {
 }
 
 /**
+ * Fotografias de uma viatura: quem tem Viaturas, ou quem tem a Oficina se a
+ * viatura está «Na oficina» (a regra da 0063 na base de dados).
+ */
+export async function requireMediaEditor(carId: string): Promise<ProfileRow> {
+  const profile = await getCurrentProfile();
+  if (!profile) redirect(PROFILE_PROBLEM_LOGIN);
+  if (canAccess(profile.role, profile.allowed_sections, "carros")) return profile;
+  if (canAccess(profile.role, profile.allowed_sections, "oficina")) {
+    const db = await createClient();
+    const { data } = await db.from("cars").select("status").eq("id", carId).maybeSingle();
+    if (data?.status === "workshop") return profile;
+  }
+  redirect("/admin");
+}
+
+/**
  * Só administradores: criar, gerir e apagar utilizadores. Sem sessão → login;
  * outro papel → Dashboard.
  */
@@ -29,6 +45,16 @@ export async function requireAdmin(): Promise<ProfileRow> {
   const profile = await getCurrentProfile();
   if (!profile) redirect(PROFILE_PROBLEM_LOGIN);
   if (profile.role !== "admin") redirect("/admin");
+  return profile;
+}
+
+/**
+ * Gerir utilizadores: administrador com o separador Utilizadores (um admin só
+ * tem os separadores que o dono da conta lhe der; o dono tem sempre todos).
+ */
+export async function requireUsersAdmin(): Promise<ProfileRow> {
+  const profile = await requireAdmin();
+  if (!canAccess(profile.role, profile.allowed_sections, "utilizadores")) redirect("/admin");
   return profile;
 }
 

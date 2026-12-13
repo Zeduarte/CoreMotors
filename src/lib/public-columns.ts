@@ -89,4 +89,6 @@ export const PUBLIC_SITE_SETTINGS_COLUMNS = [
   "legal_name",
   "nif",
   "credit_intermediary_url",
+  // 0062: o ícone do separador do browser.
+  "favicon_url",
 ] as const;

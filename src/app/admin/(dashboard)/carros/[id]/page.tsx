@@ -4,7 +4,7 @@ import { SELLABLE_FROM } from "@/lib/car-status";
 import { SellVehicleButton } from "@/components/admin/SellVehicleDialog";
 import { PreparationPanel } from "@/components/admin/PreparationPanel";
 import { AuditHistory } from "@/components/admin/AuditHistory";
-import { canAccess } from "@/lib/permissions";
+import { canAccess, hasPerk } from "@/lib/permissions";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getAdminCarById, getCarListings } from "@/lib/admin-queries";
@@ -19,6 +19,14 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { WorkshopStage } from "@/components/admin/WorkshopStage";
 import type { CarFormValues } from "@/lib/schemas";
 import { getActiveVehicleTypes, getSiteVehicleTypes } from "@/lib/vehicle-context";
+import { PopupButton, PopupTile } from "@/components/admin/Popup";
+import { FinanceTiles } from "@/components/admin/FinanceTiles";
+import { getVehicleFinance } from "@/lib/vehicle-finance";
+import { coverImage } from "@/lib/mappers";
+import { formatKm, priceLabel } from "@/lib/format";
+import { preparationLabel } from "@/lib/operations";
+import { createClient } from "@/lib/supabase/server";
+import Image from "next/image";
 
 export const dynamic = "force-dynamic";
 
@@ -112,6 +120,16 @@ export default async function EditCarPage({ params }: { params: Params }) {
     badges: car.badges ?? [],
   };
 
+  const canFinance = canAccess(profile.role, profile.allowed_sections, "financeiro");
+  const db = await createClient();
+  const [finance, { data: prep }, iuc2027Month] = await Promise.all([
+    canFinance ? getVehicleFinance(car.id, car.price_on_request ? null : car.price) : Promise.resolve(null),
+    db.from("preparation_tasks").select("stage,status").eq("car_id", car.id),
+    getIuc2027Month(),
+  ]);
+  const prepTasks = prep ?? [];
+  const cover = coverImage(car);
+
   const media: MediaItem[] = (car.car_media ?? []).map((m) => ({
     id: m.id,
     storage_path: m.storage_path,
@@ -165,35 +183,61 @@ export default async function EditCarPage({ params }: { params: Params }) {
             car={{ id: car.id, label: `${car.make} ${car.model}`, price: car.price_on_request ? null : car.price }}
           />
         )}
+        <PopupButton label="Histórico" title="Histórico de alterações" wide>
+          <AuditHistory entity="cars" id={car.id} />
+        </PopupButton>
       </div>
 
-      <div className="space-y-6">
-        <MediaManager carId={car.id} initial={media} />
-        <CarForm
-          allowedTypes={allowedTypes}
-          isAdmin={profile.role === "admin"}
-          locations={showroom.locations}
-          carId={car.id}
-          defaults={defaults}
-          olxFields={olxFields}
-          badgeOptions={badgeOptions}
-          iuc2027Month={await getIuc2027Month()}
-        />
-        <ChannelListings
-          carId={car.id}
-          channels={car.channels ?? []}
-          listings={listings}
-          olxCategory={olxCategory}
-          olxAdvert={olxAdvert}
-        />
-        {canAccess(profile.role, profile.allowed_sections, "financeiro") && (
-          <Link className="btn-ghost" href={`/admin/financeiro/${car.id}`}>
-            Custos e margens desta viatura →
-          </Link>
-        )}
-        <PreparationPanel carId={car.id} />
-        <AuditHistory entity="cars" id={car.id} />
+      {/* Resumo: só o essencial. Tudo o resto abre num popup. */}
+      <div className="mb-6 flex items-center gap-4">
+        <div className="relative h-20 w-28 shrink-0 overflow-hidden rounded-xl bg-ink-muted sm:h-24 sm:w-36">
+          <Image src={cover.src} alt={cover.alt} fill sizes="144px" className="object-cover" />
+        </div>
+        <div className="min-w-0">
+          <p className="text-2xl font-bold text-accent">{priceLabel(car.price ?? 0, car.price_on_request)}</p>
+          <p className="mt-1 truncate text-sm text-paper/60">
+            {[car.license_plate, car.year, formatKm(car.mileage), car.fuel].filter(Boolean).join(" · ")}
+          </p>
+        </div>
       </div>
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <PopupTile icon="✎" label="Dados e anúncio" value="Editar" hint={car.variant || "Marca, preço, descrição…"} title={`${car.make} ${car.model}`} subtitle="Dados da viatura e texto do anúncio." wide>
+          <div className="[&_.sticky]:!bottom-[-1.25rem] [&_aside]:lg:!top-0">
+            <CarForm
+              allowedTypes={allowedTypes}
+              isAdmin={profile.role === "admin"}
+              locations={showroom.locations}
+              carId={car.id}
+              defaults={defaults}
+              olxFields={olxFields}
+              badgeOptions={badgeOptions}
+              iuc2027Month={iuc2027Month}
+            />
+          </div>
+        </PopupTile>
+        <PopupTile icon="📷" label="Fotos" value={media.length} tone={media.length ? "default" : "muted"} hint={media.length ? "Toque para gerir" : "Sem fotos · toque para juntar"} title="Fotos" wide>
+          <MediaManager carId={car.id} initial={media} />
+        </PopupTile>
+        <PopupTile icon="🌐" label="Portais" value={(car.channels ?? []).length || "—"} tone={(car.channels ?? []).length ? "default" : "muted"} hint={(car.channels ?? []).length ? (car.channels ?? []).join(", ") : "Não anunciada fora do site"} title="Portais e anúncios" wide>
+          <ChannelListings carId={car.id} channels={car.channels ?? []} listings={listings} olxCategory={olxCategory} olxAdvert={olxAdvert} />
+        </PopupTile>
+        <PopupTile icon="✅" label="Preparação" value={prepTasks.length ? `${prepTasks.filter((t) => t.status === "done").length}/${prepTasks.length}` : "—"} tone={prepTasks.length ? "default" : "muted"} hint={preparationLabel(prepTasks)} title="Preparação e entrega" wide>
+          <PreparationPanel carId={car.id} />
+        </PopupTile>
+      </div>
+
+      {finance && (
+        <div className="mt-6">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-paper/50">Custos</h2>
+            <Link href={`/admin/financeiro/${car.id}`} className="text-xs text-paper/50 hover:text-accent">
+              Ver tudo →
+            </Link>
+          </div>
+          <FinanceTiles carId={car.id} price={car.price_on_request ? null : car.price} f={finance} compact seePurchase={hasPerk(profile, "aquisicao")} seeMargin={hasPerk(profile, "margem")} />
+        </div>
+      )}
     </>
   );
 }

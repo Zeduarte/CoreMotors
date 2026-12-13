@@ -19,7 +19,7 @@ await addUser(db, admin, 'admin', 'Ana Admin');
 await addUser(db, moto, 'vendedor', 'Vendedor Motas');
 await addUser(db, carros, 'vendedor', 'Vendedor Carros');
 await addUser(db, carros2, 'vendedor', 'Vera Carros');
-const sections = "array['dashboard','carros','leads','financeiro','oficina']";
+const sections = "array['dashboard','carros','leads','financeiro','oficina','aquisicao']";
 await db.query(`update profiles set allowed_vehicle_types=array['motorcycle'], allowed_sections=${sections} where id=$1`, [moto]);
 await db.query(`update profiles set allowed_vehicle_types=array['car'], allowed_sections=${sections} where id=any($1)`, [[carros, carros2]]);
 

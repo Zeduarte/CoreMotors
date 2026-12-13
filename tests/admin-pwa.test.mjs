@@ -105,12 +105,18 @@ test('the admin manifest route answers JSON with the fixed app name', async () =
 test('the admin layout links its own manifest, apple tags and viewport-fit=cover', async () => {
   const layout = load('src/app/admin/layout.tsx', {
     '@/components/admin/PwaRegister': { PwaRegister: () => null },
+    '@/lib/queries': { getFavicon: async () => favicon },
   });
+  let favicon = null;
   // O `metadata` substitui o manifest e os ícones do site...
-  assert.equal(layout.metadata.manifest, '/admin/manifest.webmanifest');
-  assert.deepEqual(layout.metadata.robots, { index: false, follow: false });
-  assert.equal(layout.metadata.icons.apple, undefined);
-  for (const icon of layout.metadata.icons.icon) assert.ok(existsSync(publicFile(icon.url)), icon.url);
+  const metadata = await layout.generateMetadata();
+  assert.equal(metadata.manifest, '/admin/manifest.webmanifest');
+  assert.deepEqual(metadata.robots, { index: false, follow: false });
+  assert.equal(metadata.icons.apple, undefined);
+  for (const icon of metadata.icons.icon) assert.ok(existsSync(publicFile(icon.url)), icon.url);
+  // Com um ícone escolhido em Definições → Marca, é esse que vai para o separador.
+  favicon = 'https://fotos.example.test/branding/icon.png';
+  assert.deepEqual((await layout.generateMetadata()).icons.icon, [{ url: favicon }]);
   assert.equal(layout.viewport.viewportFit, 'cover');
   assert.equal(layout.viewport.themeColor, '#0A0A0A');
   // ...e as tags da app saem do próprio layout (o React põe-nas no <head>;

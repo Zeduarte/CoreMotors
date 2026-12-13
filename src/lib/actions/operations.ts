@@ -3,6 +3,7 @@ import { z } from "zod";
 import { revalidatePublic } from "@/lib/public-cache";
 import { createClient } from "@/lib/supabase/server";
 import { requireSection } from "@/lib/guard";
+import { hasPerk } from "@/lib/permissions";
 import { worklogHours } from "@/lib/operations";
 import { deliverNotificationsSoon } from "@/lib/notifications-kick";
 import { carsWithExpiredReservations, queueOlxSync } from "@/lib/olx/queue";
@@ -70,6 +71,8 @@ export async function addLeadActivity(data: FormData) {
 }
 export async function saveFinancials(data: FormData) {
   const me = await requireSection("financeiro");
+  // Lançar o valor de aquisição é uma permissão à parte (desligada por defeito).
+  if (!hasPerk(me, "aquisicao")) return {ok:false,error:"Sem permissão para o valor de aquisição."};
   const parsed = z.object({car_id: uuid, acquired_on: optionalDate, purchase_price: optionalMoney}).safeParse(Object.fromEntries(data));
   if (!parsed.success) return {ok:false,error:"Verifique a data e o preço de aquisição."};
   const db = await createClient();
@@ -121,6 +124,20 @@ export async function addVehicleCost(data: FormData) {
   const denied = await carTypesError(db, me, [parsed.data.car_id]);
   if (denied) return {ok:false,error:denied};
   const {error} = await db.from("vehicle_costs").insert({...parsed.data,created_by:me.id});
+  refresh(); return result(error);
+}
+/** Corrige uma despesa já registada (descrição, tipo, valor, data). */
+export async function editVehicleCost(data: FormData) {
+  const me = await requireSection("financeiro");
+  const parsed = z.object({id: uuid, category: z.enum(["transport","parts","labour","preparation","other"]), description: z.string().trim().min(1).max(500), amount: z.coerce.number().positive().max(9999999999), incurred_on: z.string().date()}).safeParse(Object.fromEntries(data));
+  if (!parsed.success) return {ok:false,error:"Preencha a descrição, data e um custo positivo."};
+  const db = await createClient();
+  const {data: cost} = await db.from("vehicle_costs").select("car_id").eq("id",parsed.data.id).maybeSingle();
+  if (!cost) return {ok:false,error:"Registo não encontrado."};
+  const denied = await carTypesError(db, me, [cost.car_id]);
+  if (denied) return {ok:false,error:denied};
+  const {id, ...changes} = parsed.data;
+  const {error} = await db.from("vehicle_costs").update(changes).eq("id",id).select("id").single();
   refresh(); return result(error);
 }
 export async function deleteVehicleCost(data: FormData) {

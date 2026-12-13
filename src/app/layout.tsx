@@ -4,7 +4,7 @@ import localFont from "next/font/local";
 import "./globals.css";
 import { Toaster } from "sonner";
 import { site } from "@/lib/site";
-import { getBranding, getSiteVehicleTypes } from "@/lib/queries";
+import { getBranding, getFavicon, getSiteVehicleTypes } from "@/lib/queries";
 import { siteDescription, vehiclesLabel } from "@/lib/site-types";
 import { SiteRuntime } from "@/components/site/SiteRuntime";
 import { BrandIdentityProvider } from "@/components/layout/BrandIdentity";
@@ -29,7 +29,7 @@ const inter = localFont({
 // (ver `pageMetadata`). Com o `url` aqui, todas se partilhavam como a página
 // inicial.
 export async function generateMetadata(): Promise<Metadata> {
-  const [types, branding] = await Promise.all([getSiteVehicleTypes(), getBranding()]);
+  const [types, branding, favicon] = await Promise.all([getSiteVehicleTypes(), getBranding(), getFavicon()]);
   const name = branding.companyName || site.name;
   const label = vehiclesLabel(types);
   const description = siteDescription(types);
@@ -50,9 +50,10 @@ export async function generateMetadata(): Promise<Metadata> {
   manifest: "/manifest.webmanifest",
   // O SVG para os browsers; o iOS só aceita PNG no ecrã principal. O
   // /favicon.ico (public/) é para quem o pede diretamente (Google, leitores).
+  // O ícone escolhido em Definições → Marca, se houver.
   icons: {
-    icon: "/icon.svg",
-    shortcut: "/icon.svg",
+    icon: favicon ?? "/icon.svg",
+    shortcut: favicon ?? "/icon.svg",
     apple: { url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
   },
   };

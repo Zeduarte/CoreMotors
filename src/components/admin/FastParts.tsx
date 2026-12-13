@@ -293,6 +293,10 @@ export function EntriesList({ entries }: { entries: FastEntry[] }) {
           <span className="text-xs tabular-nums text-paper/40">
             {hour(e.at)}
           </span>
+          {/* Porque não foi publicado, à vista (antes só ao passar o rato). */}
+          {e.reason && e.status !== "confirmed" && e.status !== "pending" && (
+            <p className="w-full pl-9 text-xs text-paper/50">{e.reason}</p>
+          )}
         </li>
       ))}
     </ol>

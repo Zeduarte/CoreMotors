@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { requireAdmin, requireCarsAccess, requireSection } from "@/lib/guard";
+import { requireAdmin, requireCarsAccess, requireMediaEditor } from "@/lib/guard";
 import { mediaStorage } from "@/lib/storage";
 import { presignPut } from "@/lib/r2";
 
@@ -39,7 +39,7 @@ export async function getUploadTargets(input: unknown): Promise<UploadTargets> {
   if (!parsed.success) return { ok: false, error: "Ficheiros inválidos." };
   const req = parsed.data;
   if (req.scope === "car") {
-    await requireSection("carros");
+    await requireMediaEditor(req.carId);
     await requireCarsAccess([req.carId]);
   } else if (!(await requireAdmin())) {
     return { ok: false, error: "Sem permissão. Apenas administradores." };

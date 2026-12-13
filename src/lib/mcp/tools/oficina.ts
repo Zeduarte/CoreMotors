@@ -59,14 +59,14 @@ export function registerOficina(server: McpServer) {
   tool(server, {
     name: "listar_viaturas_oficina",
     title: "Listar viaturas na oficina",
-    description: "Viaturas que estão na oficina (antes de serem dadas como preparadas), com as horas já registadas.",
+    description: "Viaturas que estão na oficina, com o motivo (sale = venda no stand, warranty = garantia, external = reparação externa) e as horas já registadas.",
     readOnly: true,
     input: { ...pagination },
     run: async (a) => {
       await needSection("oficina", "Oficina");
       const list = await getWorkshopVehicles();
       return pageOf(
-        list.map((v) => ({ id: v.id, viatura: `${v.make} ${v.model}`, matricula: v.plate, tipo: v.vehicleType, estado: v.status, horas: v.totalHours, registos: v.logCount })),
+        list.map((v) => ({ id: v.id, viatura: `${v.make} ${v.model}`, matricula: v.plate, tipo: v.vehicleType, estado: v.status, motivo: v.purpose, horas: v.totalHours, registos: v.logCount })),
         a,
       );
     },
@@ -75,14 +75,19 @@ export function registerOficina(server: McpServer) {
   tool(server, {
     name: "criar_viatura_oficina",
     title: "Dar entrada de viatura na oficina",
-    description: "Cria uma viatura mínima na oficina (nome + matrícula). Fica «Na oficina» até ser dada como preparada.",
+    description:
+      "Cria uma viatura mínima na oficina (nome + matrícula), com o motivo: sale (venda no stand, sai quando é dada como preparada), warranty (garantia) ou external (reparação externa; só existe na oficina).",
     input: {
       nome: z.string().trim().min(1).max(120).describe("Ex.: BMW 320d"),
       matricula: z.string().trim().min(2).max(20),
       tipo: z.enum(["car", "motorcycle"]).optional(),
+      motivo: z.enum(["sale", "warranty", "external"]).optional().describe("Por defeito, sale"),
     },
-    run: async ({ nome, matricula, tipo }) =>
-      fromAction(await createWorkshopVehicle(fd({ name: nome, plate: matricula, vehicle_type: tipo })), "Viatura criada na oficina."),
+    run: async ({ nome, matricula, tipo, motivo }) =>
+      fromAction(
+        await createWorkshopVehicle(fd({ name: nome, plate: matricula, vehicle_type: tipo, purpose: motivo })),
+        "Viatura criada na oficina.",
+      ),
   });
 
   tool(server, {

@@ -13,7 +13,7 @@ export function TransparencySection({ vehicle }: { vehicle: Vehicle }) {
   if (vehicle.owners != null && vehicle.owners > 0)
     items.push({ label: "Nº de donos", value: String(vehicle.owners) });
   if (vehicle.serviceBook)
-    items.push({ label: "Livro de revisões", value: "Completo" });
+    items.push({ label: "Livro de revisões completo", value: "Histórico completo na marca" });
   if (vehicle.warrantyMonths)
     items.push({ label: "Garantia", value: `${vehicle.warrantyMonths} meses` });
   if (vehicle.lastInspection)
@@ -38,7 +38,7 @@ export function TransparencySection({ vehicle }: { vehicle: Vehicle }) {
               </span>
               {it.label}
             </span>
-            <span className="text-sm font-medium text-paper">{it.value}</span>
+            <span className="text-right text-sm font-medium text-paper">{it.value}</span>
           </li>
         ))}
       </ul>

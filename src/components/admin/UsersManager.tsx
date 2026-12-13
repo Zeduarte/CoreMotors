@@ -22,6 +22,8 @@ import {
   SECTIONS,
   ALWAYS,
   PERSONAL,
+  PERKS,
+  type Perk,
   type Role,
   type Section,
 } from "@/lib/permissions";
@@ -70,6 +72,8 @@ function choiceFor(types: VehicleType[]): string {
  * nem os só de administrador.
  */
 const GRANTABLE = SECTIONS.filter((s) => s.key !== PERSONAL && !ADMIN_ONLY.includes(s.key));
+/** A um administrador também se pode dar Utilizadores. */
+const GRANTABLE_ADMIN = SECTIONS.filter((s) => s.key !== PERSONAL);
 
 /** Data no fuso de Lisboa, igual no servidor e no browser. */
 function formatDate(iso: string): string {
@@ -353,7 +357,12 @@ function UserRow({
   const [open, setOpen] = useState(false);
   const [link, setLink] = useState<ShownLink | null>(null);
   const [secs, setSecs] = useState<Set<string>>(
-    () => new Set(effectiveSections(user.role, user.allowed_sections)),
+    () =>
+      new Set<string>([
+        ...effectiveSections(user.role, user.allowed_sections),
+        // Aquisição e margens: só as que estão gravadas (desligadas por defeito).
+        ...PERKS.filter((p) => (user.allowed_sections ?? []).includes(p.key)).map((p) => p.key),
+      ]),
   );
   const [typeChoice, setTypeChoice] = useState(() =>
     choiceFor(effectiveVehicleTypes(user.role, user.allowed_vehicle_types)),
@@ -362,7 +371,7 @@ function UserRow({
   const [editing, setEditing] = useState(false);
   const [details, setDetails] = useState({ full_name: user.full_name ?? "", phone: user.phone ?? "" });
 
-  function toggle(key: Section) {
+  function toggle(key: Section | Perk) {
     if (key === ALWAYS) return; // dashboard sempre ativo
     setSecs((prev) => {
       const next = new Set(prev);
@@ -577,18 +586,13 @@ function UserRow({
           </div>
           )}
 
-          {role === "admin" ? (
-            <p className="text-xs text-paper/50">
-              Um administrador tem acesso a todos os separadores, incluindo Utilizadores.
-            </p>
-          ) : (
-            <>
-              <p className="mb-3 text-xs text-paper/50">
-                Escolha os separadores a que este utilizador tem acesso. Utilizadores
-                é só de administradores.
-              </p>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {GRANTABLE.map(({ key: s, label }) => {
+          <p className="mb-3 text-xs text-paper/50">
+            {role === "admin"
+              ? "Escolha os separadores a que este administrador tem acesso. Só o dono da conta vê sempre tudo."
+              : "Escolha os separadores a que este utilizador tem acesso. Utilizadores é só de administradores."}
+          </p>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {(role === "admin" ? GRANTABLE_ADMIN : GRANTABLE).map(({ key: s, label }) => {
                   const locked = s === ALWAYS;
                   return (
                     <label
@@ -608,9 +612,31 @@ function UserRow({
                     </label>
                   );
                 })}
-              </div>
-            </>
-          )}
+          </div>
+
+          {/* Valores sensíveis: desligados por defeito, para qualquer papel. */}
+          <p className="mb-2 mt-5 text-xs text-paper/50">
+            Valores (em Custos e margens). Desligados por defeito.
+          </p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {PERKS.map((p) => (
+              <label
+                key={p.key}
+                className="flex cursor-pointer items-start gap-2 rounded-lg border border-white/10 px-3 py-2 text-sm hover:border-white/20"
+              >
+                <input
+                  type="checkbox"
+                  className="mt-0.5 accent-[color:var(--accent)]"
+                  checked={secs.has(p.key)}
+                  onChange={() => toggle(p.key)}
+                />
+                <span>
+                  {p.label}
+                  <span className="block text-xs text-paper/45">{p.hint}</span>
+                </span>
+              </label>
+            ))}
+          </div>
 
           <button
             type="button"

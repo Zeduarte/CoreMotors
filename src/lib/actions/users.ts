@@ -1,6 +1,6 @@
 "use server";
 
-import { requireAdmin } from "@/lib/guard";
+import { requireUsersAdmin } from "@/lib/guard";
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -11,7 +11,10 @@ import {
   ALWAYS,
   assignableRoles,
   canManage,
+  effectiveSections,
+  hasPerk,
   NEW_USER_ROLE,
+  PERKS,
   type Role,
   type Section,
 } from "@/lib/permissions";
@@ -76,14 +79,18 @@ function refusal(
  * Separadores que se concedem: os que existem, nunca os só de administrador,
  * e o Dashboard fica sempre incluído.
  */
-function grantableSections(requested: string[] | undefined): Section[] {
-  const set = new Set<Section>(
+function grantableSections(requested: string[] | undefined, role: UserRole): string[] {
+  const set = new Set<string>(
     (requested ?? []).filter(
       (s): s is Section =>
-        (ALL_SECTIONS as string[]).includes(s) && !(ADMIN_ONLY as string[]).includes(s),
+        (ALL_SECTIONS as string[]).includes(s) &&
+        // Utilizadores só se dá a administradores.
+        (role === "admin" || !(ADMIN_ONLY as string[]).includes(s)),
     ),
   );
   set.add(ALWAYS);
+  // Valor de aquisição e margens: permissões à parte, desligadas por defeito.
+  for (const p of PERKS) if ((requested ?? []).includes(p.key)) set.add(p.key);
   return [...set];
 }
 
@@ -130,7 +137,7 @@ async function issueInvite(
  * como vendedor e com os acessos por omissão desse papel.
  */
 export async function createUser(input: unknown): Promise<InviteResult> {
-  const me = await requireAdmin();
+  const me = await requireUsersAdmin();
 
   const parsed = newUserSchema.safeParse(input);
   if (!parsed.success) {
@@ -199,7 +206,7 @@ export async function createUser(input: unknown): Promise<InviteResult> {
  * acima a quem pedir o link. Os outros pedem-no a um administrador.
  */
 export async function createInviteLink(id: string): Promise<InviteResult> {
-  const me = await requireAdmin();
+  const me = await requireUsersAdmin();
   const self = me.id === id;
   if (self && !me.is_owner) {
     return { ok: false, error: "Não pode gerar um link de acesso para si próprio. Peça-o a outro administrador." };
@@ -225,7 +232,7 @@ export async function updateUserAccess(
   sections: string[],
   vehicleTypes?: string[],
 ): Promise<UserResult> {
-  const me = await requireAdmin();
+  const me = await requireUsersAdmin();
   if (me.id === id) {
     return { ok: false, error: "Não pode alterar as suas próprias permissões." };
   }
@@ -245,7 +252,18 @@ export async function updateUserAccess(
     .from("profiles")
     .update({
       role,
-      allowed_sections: role === "admin" ? null : grantableSections(sections),
+      // Também os administradores: só têm o que o dono lhes der. Quem não é o
+      // dono só dá o que ele próprio tem.
+      allowed_sections: grantableSections(
+        me.is_owner
+          ? sections
+          : sections.filter(
+              (s) =>
+                (effectiveSections(me.role, me.allowed_sections) as string[]).includes(s) ||
+                PERKS.some((p) => p.key === s && hasPerk(me, p.key)),
+            ),
+        role,
+      ),
       allowed_vehicle_types: grantableVehicleTypes(vehicleTypes, role),
     })
     .eq("id", id);
@@ -257,7 +275,7 @@ export async function updateUserAccess(
 
 /** Apaga um utilizador (a conta de Auth, o perfil e os convites). */
 export async function deleteUser(id: string): Promise<UserResult> {
-  const me = await requireAdmin();
+  const me = await requireUsersAdmin();
   if (me.id === id) {
     return { ok: false, error: "Não pode apagar a sua própria conta." };
   }
@@ -294,7 +312,7 @@ const detailsSchema = z.object({
  * WhatsApp e identifica a pessoa quando dá ordens por WhatsApp.
  */
 export async function updateUserDetails(id: string, input: unknown): Promise<UserResult> {
-  const me = await requireAdmin();
+  const me = await requireUsersAdmin();
   if (!me.is_owner) return { ok: false, error: "Só o dono da conta (acesso core) pode editar os dados de outra pessoa." };
   if (!z.string().uuid().safeParse(id).success) return { ok: false, error: "Utilizador inválido." };
   const parsed = detailsSchema.safeParse(input);

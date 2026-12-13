@@ -3,7 +3,7 @@
 import { useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { markVehiclePrepared, returnVehicleToWorkshop } from "@/lib/actions/workshop";
+import { deliverWorkshopVehicle, markVehiclePrepared, returnVehicleToWorkshop } from "@/lib/actions/workshop";
 import type { CarStatus } from "@/lib/supabase/database.types";
 
 /**
@@ -77,4 +77,28 @@ export function WorkshopStage({
   }
 
   return null;
+}
+
+/** Garantia ou reparação externa pronta: entregue ao cliente, fica no histórico. */
+export function WorkshopDeliver({ carId, doneTo }: { carId: string; doneTo?: string }) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  function deliver() {
+    if (!confirm("Dar esta viatura como entregue ao cliente? Sai da oficina e fica no histórico.")) return;
+    startTransition(async () => {
+      const res = await deliverWorkshopVehicle(carId);
+      if (!res.ok) {
+        toast.error(res.error ?? "Erro.");
+        return;
+      }
+      toast.success("Entregue ao cliente — está no histórico da oficina.");
+      if (doneTo) router.push(doneTo);
+      else router.refresh();
+    });
+  }
+  return (
+    <button type="button" onClick={deliver} disabled={pending} className="btn-primary">
+      {pending ? "A guardar…" : "✓ Entregue ao cliente"}
+    </button>
+  );
 }

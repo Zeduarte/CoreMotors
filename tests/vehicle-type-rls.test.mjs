@@ -18,7 +18,7 @@ await addUser(db, motas, 'vendedor', 'Vendedor Motas');
 await addUser(db, carros, 'vendedor', 'Vendedor Carros');
 await addUser(db, todos, 'vendedor', 'Vendedor Todos');
 // Todos os separadores, para que a única diferença entre eles seja o tipo.
-await db.query("update profiles set allowed_sections=array['dashboard','carros','leads','financeiro','oficina'] where id in ($1,$2,$3)", [motas, carros, todos]);
+await db.query("update profiles set allowed_sections=array['dashboard','carros','leads','financeiro','oficina','aquisicao'] where id in ($1,$2,$3)", [motas, carros, todos]);
 await db.query("update profiles set allowed_vehicle_types=array['motorcycle'] where id=$1", [motas]);
 await db.query("update profiles set allowed_vehicle_types=array['car'] where id=$1", [carros]);
 

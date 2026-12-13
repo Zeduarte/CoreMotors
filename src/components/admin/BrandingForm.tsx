@@ -41,6 +41,8 @@ export function BrandingForm({
     tagline: string | null;
     accent: string;
     accent_soft: string;
+    /** O ícone do separador do browser (0062). */
+    favicon_url?: string | null;
   };
 }) {
   const router = useRouter();
@@ -50,12 +52,38 @@ export function BrandingForm({
   const [companyName, setCompanyName] = useState(initial.company_name);
   const [tagline, setTagline] = useState(initial.tagline ?? "");
   const [logoPath, setLogoPath] = useState<string | null>(initial.logo_url);
+  const [faviconPath, setFaviconPath] = useState<string | null>(initial.favicon_url ?? null);
+  const [uploadingIcon, setUploadingIcon] = useState(false);
+  const iconRef = useRef<HTMLInputElement>(null);
   const [accent, setAccent] = useState(initial.accent);
   const [accentSoft, setAccentSoft] = useState(initial.accent_soft);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const logoPreview = logoPath ? publicMediaUrl(logoPath) : null;
+  const faviconPreview = faviconPath ? publicMediaUrl(faviconPath) : null;
+
+  async function handleFavicon(file: File | undefined) {
+    if (!file) return;
+    if (file.size > 1024 * 1024) {
+      toast.error("O ícone deve ter menos de 1MB.");
+      return;
+    }
+    setUploadingIcon(true);
+    try {
+      const { paths, error } = await uploadMediaFiles(supabase, [file], { scope: "branding" });
+      const path = paths[0];
+      if (!path) {
+        toast.error(error ?? "Falha ao carregar o ícone.");
+        return;
+      }
+      setFaviconPath(path);
+      toast.success("Ícone carregado. Não esqueça de guardar.");
+    } finally {
+      setUploadingIcon(false);
+      if (iconRef.current) iconRef.current.value = "";
+    }
+  }
 
   async function handleLogo(file: File | undefined) {
     if (!file) return;
@@ -89,6 +117,7 @@ export function BrandingForm({
       company_name: companyName.trim(),
       tagline: tagline.trim(),
       logo_url: logoPath,
+      favicon_url: faviconPath,
       accent,
       accent_soft: accentSoft,
     });
@@ -176,6 +205,55 @@ export function BrandingForm({
         <p className="mt-3 text-xs text-paper/40">
           PNG, JPG, WebP ou SVG · fundo transparente recomendado · até 5MB. Sem
           logótipo, mostra-se o nome da empresa.
+        </p>
+      </section>
+
+      <section className="card p-5">
+        <h2 className="mb-1 text-sm font-semibold uppercase tracking-wider text-paper/50">
+          Ícone do separador
+        </h2>
+        <p className="mb-4 text-xs text-paper/40">
+          O pequeno logótipo que aparece no separador do browser, ao lado do
+          título, no site e no backoffice.
+        </p>
+        <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
+          <div className="grid h-16 w-16 place-items-center overflow-hidden rounded-xl border border-white/10 bg-ink">
+            {faviconPreview ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={faviconPreview} alt="Ícone do separador" className="h-8 w-8 object-contain" />
+            ) : (
+              <span className="text-[10px] text-paper/40">O de sempre</span>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <input
+              ref={iconRef}
+              type="file"
+              accept="image/png,image/svg+xml,image/webp"
+              hidden
+              onChange={(e) => handleFavicon(e.target.files?.[0])}
+            />
+            <button
+              type="button"
+              onClick={() => iconRef.current?.click()}
+              disabled={uploadingIcon}
+              className="btn-ghost"
+            >
+              {uploadingIcon ? "A carregar…" : faviconPreview ? "Trocar ícone" : "Carregar ícone"}
+            </button>
+            {faviconPath && (
+              <button
+                type="button"
+                onClick={() => setFaviconPath(null)}
+                className="rounded-full border border-red-500/40 px-4 py-2.5 text-sm text-red-300 hover:bg-red-500/10"
+              >
+                Remover
+              </button>
+            )}
+          </div>
+        </div>
+        <p className="mt-3 text-xs text-paper/40">
+          PNG quadrado (ex.: 512×512), SVG ou WebP · até 1MB. Sem ícone, fica o de sempre.
         </p>
       </section>
 

@@ -1,7 +1,7 @@
 "use server";
 
 import { z } from "zod";
-import { requireCarsAccess, requireSection } from "@/lib/guard";
+import { requireCarsAccess, requireMediaEditor } from "@/lib/guard";
 
 import { revalidatePublic } from "@/lib/public-cache";
 import { createClient } from "@/lib/supabase/server";
@@ -33,6 +33,7 @@ async function revalidateCar(carId: string) {
   revalidatePublic("/inventario");
   revalidatePublic("/");
   revalidatePublic(`/admin/carros/${carId}`);
+  revalidatePublic(`/admin/oficina/${carId}`);
   // As fotografias também vão para o anúncio do OLX.
   await queueOlxSync([carId]);
 }
@@ -46,7 +47,7 @@ export async function registerMedia(
   carId: string,
   items: NewMedia[],
 ): Promise<MediaResult> {
-  await requireSection("carros");
+  await requireMediaEditor(carId);
   if (!items.length) return { ok: true };
   // O ficheiro foi enviado pelo browser para a pasta desta viatura: só se aceita esse caminho.
   const PATH = /^[0-9a-f-]{36}\/[0-9a-f-]{36}\.[a-z0-9]{2,5}$/i;
@@ -98,7 +99,7 @@ export async function reorderMedia(
   carId: string,
   orderedIds: string[],
 ): Promise<MediaResult> {
-  await requireSection("carros");
+  await requireMediaEditor(carId);
   await requireCarsAccess([carId]);
   const supabase = await createClient();
   const updates = await Promise.all(
@@ -117,7 +118,7 @@ export async function setCover(
   carId: string,
   mediaId: string,
 ): Promise<MediaResult> {
-  await requireSection("carros");
+  await requireMediaEditor(carId);
   await requireCarsAccess([carId]);
   const supabase = await createClient();
   // Primeiro confirma-se que a nova capa existe nesta viatura; só depois se tira a antiga.
@@ -143,12 +144,12 @@ export async function updateMediaAlt(
   mediaId: string,
   alt: string,
 ): Promise<MediaResult> {
-  await requireSection("carros");
   // Descrição da foto para quem não a vê (leitores de ecrã) e para o Google.
   const text = alt.trim().slice(0, 200);
   const supabase = await createClient();
   const { data: row } = await supabase.from("car_media").select("car_id").eq("id", mediaId).maybeSingle();
   if (!row) return { ok: false, error: "Fotografia não encontrada." };
+  await requireMediaEditor(row.car_id);
   await requireCarsAccess([row.car_id]);
   const { data, error } = await supabase
     .from("car_media")
@@ -167,7 +168,7 @@ export async function deleteMedia(
   carId: string,
   mediaId: string,
 ): Promise<MediaResult> {
-  await requireSection("carros");
+  await requireMediaEditor(carId);
   await requireCarsAccess([carId]);
   const supabase = await createClient();
   const { data: row } = await supabase
