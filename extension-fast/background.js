@@ -151,13 +151,25 @@ async function openWork(url) {
   // Abre onde ficou a última (ex.: no segundo ecrã), sem roubar o foco.
   const { workBounds } = await chrome.storage.local.get("workBounds");
   const b = workBounds && typeof workBounds === "object" ? workBounds : {};
-  const win = await chrome.windows.create({
-    url,
-    focused: false,
-    width: Number.isFinite(b.width) ? b.width : 1280,
-    height: Number.isFinite(b.height) ? b.height : 900,
-    ...(Number.isFinite(b.left) && Number.isFinite(b.top) ? { left: b.left, top: b.top } : {}),
-  });
+  const size = {
+    width: Number.isFinite(b.width) && b.width >= 400 ? b.width : 1280,
+    height: Number.isFinite(b.height) && b.height >= 400 ? b.height : 900,
+  };
+  let win;
+  try {
+    win = await chrome.windows.create({
+      url,
+      focused: false,
+      ...size,
+      ...(Number.isFinite(b.left) && Number.isFinite(b.top) ? { left: b.left, top: b.top } : {}),
+    });
+  } catch {
+    // A posição guardada já não está no ecrã (ex.: o segundo monitor foi
+    // desligado) e o Chrome recusa-a («Invalid value for bounds»): esquece-a
+    // e abre onde o Chrome escolher.
+    await chrome.storage.local.remove("workBounds");
+    win = await chrome.windows.create({ url, focused: false, width: 1280, height: 900 });
+  }
   work = { tabId: win.tabs[0].id, windowId: win.id };
   await waitComplete(work.tabId, { checkNow: true });
   return work.tabId;
