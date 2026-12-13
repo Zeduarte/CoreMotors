@@ -8,7 +8,7 @@ import { saveWorkshopRate } from "@/lib/actions/settings";
  * Valor/hora da mão de obra da oficina. Usado para converter as horas
  * registadas na Oficina em custo de mão de obra na página Custos e margens.
  */
-export function WorkshopSettingsForm({ initialRate }: { initialRate: number }) {
+export function WorkshopSettingsForm({ initialRate, bare = false }: { initialRate: number; /** Dentro de um popup. */ bare?: boolean }) {
   const [rate, setRate] = useState(String(initialRate ?? 0));
   const [pending, startTransition] = useTransition();
 
@@ -22,11 +22,13 @@ export function WorkshopSettingsForm({ initialRate }: { initialRate: number }) {
   }
 
   return (
-    <form onSubmit={save} className="card p-5">
-      <h2 className="text-sm font-semibold uppercase tracking-wider text-paper/50">
-        Mão de obra — valor por defeito
-      </h2>
-      <p className="mt-1 text-sm text-paper/50">
+    <form onSubmit={save} className={bare ? "" : "card p-5"}>
+      {!bare && (
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-paper/50">
+          Mão de obra — valor por defeito
+        </h2>
+      )}
+      <p className={bare ? "text-sm text-paper/50" : "mt-1 text-sm text-paper/50"}>
         Valor por hora aplicado a todas as viaturas. Cada viatura pode ter um
         valor diferente na sua ficha. Converte as horas da Oficina em custo.
       </p>

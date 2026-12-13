@@ -126,6 +126,20 @@ export async function addVehicleCost(data: FormData) {
   const {error} = await db.from("vehicle_costs").insert({...parsed.data,created_by:me.id});
   refresh(); return result(error);
 }
+/** Corrige uma despesa já registada (descrição, tipo, valor, data). */
+export async function editVehicleCost(data: FormData) {
+  const me = await requireSection("financeiro");
+  const parsed = z.object({id: uuid, category: z.enum(["transport","parts","labour","preparation","other"]), description: z.string().trim().min(1).max(500), amount: z.coerce.number().positive().max(9999999999), incurred_on: z.string().date()}).safeParse(Object.fromEntries(data));
+  if (!parsed.success) return {ok:false,error:"Preencha a descrição, data e um custo positivo."};
+  const db = await createClient();
+  const {data: cost} = await db.from("vehicle_costs").select("car_id").eq("id",parsed.data.id).maybeSingle();
+  if (!cost) return {ok:false,error:"Registo não encontrado."};
+  const denied = await carTypesError(db, me, [cost.car_id]);
+  if (denied) return {ok:false,error:denied};
+  const {id, ...changes} = parsed.data;
+  const {error} = await db.from("vehicle_costs").update(changes).eq("id",id).select("id").single();
+  refresh(); return result(error);
+}
 export async function deleteVehicleCost(data: FormData) {
   const me = await requireSection("financeiro");
   const id = uuid.safeParse(data.get("id")); if (!id.success) return {ok:false,error:"Registo inválido"};

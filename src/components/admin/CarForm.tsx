@@ -1,4 +1,5 @@
 "use client";
+import { usePopupClose } from "./Popup";
 
 import {
   MOTORCYCLE_BRANDS,
@@ -80,6 +81,7 @@ export function CarForm({
   badgeOptions?: BadgeDef[];
 }) {
   const router = useRouter();
+  const closePopup = usePopupClose();
   const [olxValues, setOlxValues] = useState<OlxValues>(() => (defaults?.olx_attributes ?? {}) as OlxValues);
   const [badges, setBadges] = useState<string[]>(defaults?.badges ?? []);
   const [typeChosen, setTypeChosen] = useState(Boolean(carId || defaults?.vehicle_type));
@@ -315,6 +317,7 @@ export function CarForm({
       setSavedDeadlines({ next_inspection: values.next_inspection ?? "", iuc_due: values.iuc_due ?? "" });
       toast.success("Alterações guardadas.");
       router.refresh();
+      closePopup?.();
     } else {
       toast.success("Viatura criada. Adicione agora as fotografias.");
       router.push(`/admin/carros/${res.id}`);
@@ -907,7 +910,7 @@ export function CarForm({
         <div className="flex items-center gap-3">
         <button
           type="button"
-          onClick={() => router.push("/admin/carros")}
+          onClick={() => (closePopup ? closePopup() : router.push("/admin/carros"))}
           className="btn-ghost"
         >
           Cancelar
@@ -954,7 +957,7 @@ export function CarForm({
             <button type="submit" disabled={isSubmitting} className="btn-primary w-full">
               {isSubmitting ? "A guardar…" : carId ? "Guardar alterações" : "Criar viatura"}
             </button>
-            <button type="button" onClick={() => router.push("/admin/carros")} className="btn-ghost w-full">
+            <button type="button" onClick={() => (closePopup ? closePopup() : router.push("/admin/carros"))} className="btn-ghost w-full">
               Cancelar
             </button>
           </div>
