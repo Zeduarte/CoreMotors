@@ -13,10 +13,13 @@ export function VehicleRateForm({
   carId,
   defaultRate,
   override,
+  bare = false,
 }: {
   carId: string;
   defaultRate: number;
   override: number | null;
+  /** Dentro de um popup: sem cartão nem título. */
+  bare?: boolean;
 }) {
   const [on, setOn] = useState(override != null);
   const [value, setValue] = useState(String(override ?? defaultRate));
@@ -38,9 +41,9 @@ export function VehicleRateForm({
   }
 
   return (
-    <form onSubmit={submit} className="card p-5">
-      <h2 className="text-lg font-semibold text-paper">Mão de obra desta viatura</h2>
-      <p className="mt-1 text-sm text-paper/50">
+    <form onSubmit={submit} className={bare ? "" : "card p-5"}>
+      {!bare && <h2 className="text-lg font-semibold text-paper">Mão de obra desta viatura</h2>}
+      <p className={bare ? "text-sm text-paper/50" : "mt-1 text-sm text-paper/50"}>
         Por defeito usa o valor geral de {formatPrice(defaultRate)}/h. Ligue a
         caixa para aplicar um valor diferente só a esta viatura.
       </p>

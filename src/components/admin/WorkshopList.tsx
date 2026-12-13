@@ -11,6 +11,7 @@ import { TypeTag } from "./TypeFilter";
 import type { WorkshopVehicle } from "@/lib/workshop";
 import type { CarStatus } from "@/lib/supabase/database.types";
 import { StatusBadge } from "./StatusBadge";
+import { Popup } from "./Popup";
 
 export function WorkshopList({
   vehicles,
@@ -64,41 +65,45 @@ export function WorkshopList({
         {canCreate.length > 0 && (
           <button
             type="button"
-            onClick={() => setAdding((v) => !v)}
+            onClick={() => setAdding(true)}
             className="btn-primary whitespace-nowrap"
           >
-            {adding ? "Fechar" : "＋ Nova viatura"}
+            ＋ Nova viatura
           </button>
         )}
       </div>
 
       {adding && canCreate.length > 0 && (
-        <form
-          action={submitNew}
-          className={`card grid gap-3 p-4 sm:items-end ${askType ? "sm:grid-cols-[auto_1fr_1fr_auto]" : "sm:grid-cols-[1fr_1fr_auto]"}`}
-        >
-          {!askType && <input type="hidden" name="vehicle_type" value={canCreate[0] ?? "car"} />}
-          {askType && (
-            <div>
-              <span className="field-label">Tipo</span>
-              <select name="vehicle_type" className="field" defaultValue="car">
-                <option value="car">Carro</option>
-                <option value="motorcycle">Mota</option>
-              </select>
+        <Popup title="Nova viatura na oficina" subtitle="Basta o nome e a matrícula; o resto completa-se depois." onClose={() => setAdding(false)}>
+          <form action={submitNew} className="space-y-3">
+            {!askType && <input type="hidden" name="vehicle_type" value={canCreate[0] ?? "car"} />}
+            {askType && (
+              <label className="block">
+                <span className="field-label">Tipo</span>
+                <select name="vehicle_type" className="field" defaultValue="car">
+                  <option value="car">Carro</option>
+                  <option value="motorcycle">Mota</option>
+                </select>
+              </label>
+            )}
+            <label className="block">
+              <span className="field-label">Viatura (nome)</span>
+              <input name="name" autoFocus placeholder={askType ? "Ex.: BMW 320d ou Yamaha R6" : canCreate[0] === "motorcycle" ? "Ex.: Yamaha R6" : "Ex.: BMW 320d"} className="field" required />
+            </label>
+            <label className="block">
+              <span className="field-label">Matrícula</span>
+              <input name="plate" placeholder="Ex.: 00-AA-00" className="field" required />
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" className="btn-ghost" onClick={() => setAdding(false)}>
+                Cancelar
+              </button>
+              <button type="submit" disabled={pending} className="btn-primary">
+                {pending ? "A criar…" : "Criar"}
+              </button>
             </div>
-          )}
-          <div>
-            <span className="field-label">Viatura (nome)</span>
-            <input name="name" placeholder={askType ? "Ex.: BMW 320d ou Yamaha R6" : canCreate[0] === "motorcycle" ? "Ex.: Yamaha R6" : "Ex.: BMW 320d"} className="field" required />
-          </div>
-          <div>
-            <span className="field-label">Matrícula</span>
-            <input name="plate" placeholder="Ex.: 00-AA-00" className="field" required />
-          </div>
-          <button type="submit" disabled={pending} className="btn-primary">
-            {pending ? "A criar…" : "Criar"}
-          </button>
-        </form>
+          </form>
+        </Popup>
       )}
 
       {filtered.length === 0 ? (

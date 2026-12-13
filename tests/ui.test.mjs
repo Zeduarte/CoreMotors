@@ -66,9 +66,18 @@ await test('seller can follow up and reserve but cannot access finance sale cont
  role='vendedor';const html=await render('src/app/admin/(dashboard)/leads/[id]/page.tsx',{params:Promise.resolve({id:lead})});
  assert.ok(html.includes('Guardar acompanhamento'));assert.ok(html.includes('Confirmar reserva'));assert.ok(!html.includes('Concluir venda'));
 });
-await test('financial detail shows recorded costs and does not fabricate realized margin',async()=>{
+await test('financial detail shows simple cost tiles and does not fabricate realized margin',async()=>{
  role='admin';const html=await render('src/app/admin/(dashboard)/financeiro/[id]/page.tsx',{params:Promise.resolve({id:car})});
- assert.ok(html.includes('Travões'));assert.ok(html.includes('Venda por concluir'));assert.ok(html.includes('Adicionar custo'));
+ // Só cartões (Compra, Despesas, Mão de obra, Margem): o detalhe e os registos abrem num popup.
+ for(const text of ['Compra','Despesas','Mão de obra','Margem'])assert.ok(html.includes(text),text);
+ assert.ok(html.includes('1 despesa'));assert.ok(!html.includes('Realizada'));assert.ok(!html.includes('Adicionar custo'));
+});
+await test('expenses popup lists recorded costs, lets them be edited and adds new ones',async()=>{
+ const {FinanceTiles}=load('src/components/admin/FinanceTiles.tsx');const {getVehicleFinance}=load('src/lib/vehicle-finance.ts');
+ const f=await getVehicleFinance(car,null);const tiles=FinanceTiles({carId:car,price:null,f});
+ const find=(node,label)=>{if(!node||typeof node!=='object')return null;if(Array.isArray(node)){for(const n of node){const r=find(n,label);if(r)return r;}return null;}if(node.props?.label===label)return node;return find(node.props?.children,label);};
+ const html=renderToStaticMarkup(find(tiles,'Despesas').props.children);
+ assert.ok(html.includes('Travões'));assert.ok(html.includes('Juntar despesa'));assert.ok(html.includes('Editar despesa'));
 });
 await test('preparation surface shows waiting parts with editable checklist',async()=>{
  const Panel=load('src/components/admin/PreparationPanel.tsx').PreparationPanel;

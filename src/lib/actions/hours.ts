@@ -68,3 +68,43 @@ export async function deleteTimeEntry(id: string): Promise<HoursResult> {
   revalidatePath("/admin/horas");
   return { ok: true };
 }
+
+/**
+ * Corrige um registo de horas que não é numa viatura (os próprios; o
+ * administrador, qualquer um — é o RLS). As horas são recalculadas pela BD.
+ */
+export async function updateTimeEntry(formData: FormData): Promise<HoursResult> {
+  await requireSection("horas");
+  const id = String(formData.get("id") ?? "");
+  if (!z.string().uuid().safeParse(id).success) return { ok: false, error: "Registo inválido." };
+  const parsed = entrySchema.safeParse({
+    work_date: formData.get("work_date"),
+    start_time: formData.get("start_time"),
+    end_time: formData.get("end_time") ?? "",
+    description: formData.get("description") ?? "",
+    overnight: formData.get("overnight") === "on",
+  });
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
+  const v = parsed.data;
+
+  const duracao = worklogHours(v.start_time, v.end_time || "", v.overnight);
+  if ("error" in duracao) return { ok: false, error: duracao.error };
+
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("time_entries")
+    .update({
+      work_date: v.work_date,
+      start_time: v.start_time,
+      end_time: v.end_time || null,
+      description: v.description,
+    })
+    .eq("id", id)
+    .select("id");
+  if (error || !data?.length) {
+    if (error) console.error("updateTimeEntry:", error.message);
+    return { ok: false, error: "Não foi possível guardar (só pode corrigir as suas horas)." };
+  }
+  revalidatePath("/admin/horas");
+  return { ok: true };
+}

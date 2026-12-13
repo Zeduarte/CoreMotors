@@ -24,9 +24,12 @@ function todayISO() {
 export function WorkshopCostsPanel({
   carId,
   initial,
+  bare = false,
 }: {
   carId: string;
   initial: WorkshopCost[];
+  /** Dentro de um popup: sem cartão nem título. */
+  bare?: boolean;
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
@@ -67,11 +70,13 @@ export function WorkshopCostsPanel({
   }
 
   return (
-    <section className="card p-5">
-      <h2 className="text-sm font-semibold uppercase tracking-wider text-paper/50">
-        Peças e material
-      </h2>
-      <p className="mt-1 text-xs text-paper/50">
+    <section className={bare ? "" : "card p-5"}>
+      {!bare && (
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-paper/50">
+          Peças e material
+        </h2>
+      )}
+      <p className={bare ? "text-xs text-paper/50" : "mt-1 text-xs text-paper/50"}>
         Regista aqui o material que foste buscar. Entra automaticamente nos
         custos da viatura.
       </p>
