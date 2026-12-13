@@ -11,6 +11,7 @@ import { canAccess } from "@/lib/permissions";
 import { canManageHoursOf } from "@/lib/workshop";
 import { deliverNotificationsSoon } from "@/lib/notifications-kick";
 import { carTypesError } from "@/lib/vehicle-access";
+import { isWorkshopPurpose, type WorkshopPurpose } from "@/lib/workshop-purpose";
 
 export interface ActionResult {
   ok: boolean;
@@ -78,6 +79,7 @@ export async function createWorklog(formData: FormData): Promise<ActionResult> {
   }
   revalidatePublic(`/admin/oficina/${v.car_id}`);
   revalidatePublic("/admin/oficina");
+  revalidatePublic("/admin/horas");
   return { ok: true };
 }
 
@@ -182,6 +184,7 @@ const newVehicleSchema = z.object({
   name: z.string().trim().min(1, "Indique o nome/viatura").max(120),
   plate: z.string().trim().min(2, "Indique a matrícula").max(20),
   vehicle_type: z.enum(["car", "motorcycle"]).optional(),
+  purpose: z.enum(["sale", "warranty", "external"]).default("sale"),
 });
 
 /**
@@ -197,6 +200,7 @@ export async function createWorkshopVehicle(
     name: formData.get("name"),
     plate: formData.get("plate"),
     vehicle_type: formData.get("vehicle_type") || undefined,
+    purpose: formData.get("purpose") || "sale",
   });
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
@@ -207,11 +211,23 @@ export async function createWorkshopVehicle(
   const type = parsed.data.vehicle_type ?? allowed[0] ?? "car";
   if (!allowed.includes(type)) return { ok: false, error: "Sem acesso a este tipo de viatura." };
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc("create_workshop_intake_for_type", {
+  const plate = parsed.data.plate.toUpperCase().replace(/\s+/g, "");
+  let { data, error } = await supabase.rpc("workshop_intake_new", {
     selected_type: type,
     vehicle_name: parsed.data.name,
-    plate: parsed.data.plate.toUpperCase().replace(/\s+/g, ""),
+    plate,
+    purpose: parsed.data.purpose,
   });
+  // Sem a migração 0063: só se sabe criar «para venda».
+  if (error && /workshop_intake_new|schema cache|does not exist/i.test(error.message)) {
+    if (parsed.data.purpose !== "sale")
+      return { ok: false, error: "Falta aplicar a migração 0063 no Supabase para a garantia e a reparação externa." };
+    ({ data, error } = await supabase.rpc("create_workshop_intake_for_type", {
+      selected_type: type,
+      vehicle_name: parsed.data.name,
+      plate,
+    }));
+  }
   if (error || !data) {
     if (error) console.error("createWorkshopVehicle:", error.message);
     return { ok: false, error: rpcMessage(error?.message ?? "", "Não foi possível criar a viatura.") };
@@ -252,9 +268,89 @@ export async function returnVehicleToWorkshop(id: string): Promise<ActionResult>
   return { ok: true };
 }
 
+/**
+ * Uma viatura que já existe entra na oficina: uma vendida em garantia (ou
+ * reparação externa), uma reparação que regressa, ou uma do stand em rascunho
+ * ou preparada.
+ */
+export async function moveToWorkshop(id: string, purpose: WorkshopPurpose): Promise<ActionResult> {
+  await requireSection("oficina");
+  if (!z.string().uuid().safeParse(id).success || !isWorkshopPurpose(purpose))
+    return { ok: false, error: "Dados inválidos." };
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("workshop_intake_existing", { vehicle: id, purpose });
+  if (error) return { ok: false, error: rpcMessage(error.message, "Não foi possível pôr a viatura na oficina.") };
+  revalidateVehicle(id);
+  return { ok: true, id };
+}
+
+/** Garantia ou reparação externa terminada: entregue ao cliente (fica no histórico). */
+export async function deliverWorkshopVehicle(id: string): Promise<ActionResult> {
+  await requireSection("oficina");
+  if (!z.string().uuid().safeParse(id).success) return { ok: false, error: "Viatura inválida." };
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("workshop_deliver", { vehicle: id });
+  if (error) return { ok: false, error: rpcMessage(error.message, "Não foi possível dar a viatura como entregue.") };
+  revalidateVehicle(id);
+  return { ok: true };
+}
+
+const editLogSchema = logSchema.extend({ id: z.string().uuid() });
+
+/**
+ * Corrige um registo de horas de uma viatura (data, horas, descrição e até a
+ * viatura): os próprios, ou os de quem está abaixo (o RLS da 0046 decide igual).
+ */
+export async function updateWorklog(formData: FormData): Promise<ActionResult> {
+  const me = await requireSection("oficina");
+  const parsed = editLogSchema.safeParse({
+    id: formData.get("id"),
+    car_id: formData.get("car_id"),
+    work_date: formData.get("work_date"),
+    start_time: formData.get("start_time"),
+    end_time: formData.get("end_time") ?? "",
+    description: formData.get("description") ?? "",
+    overnight: formData.get("overnight") === "on",
+  });
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
+  const v = parsed.data;
+  const duracao = worklogHours(v.start_time, v.end_time || "", v.overnight);
+  if ("error" in duracao) return { ok: false, error: duracao.error };
+
+  const supabase = await createClient();
+  const { data: cur } = await supabase.from("vehicle_tasks").select("car_id, created_by").eq("id", v.id).maybeSingle();
+  if (!cur) return { ok: false, error: "Registo não encontrado." };
+  const denied = await carTypesError(supabase, me, [...new Set([cur.car_id, v.car_id])]);
+  if (denied) return { ok: false, error: denied };
+  if (!(await canManageHoursOf(supabase, me, cur.created_by)))
+    return { ok: false, error: "Só pode corrigir as horas que registou." };
+  const { data, error } = await supabase
+    .from("vehicle_tasks")
+    .update({
+      car_id: v.car_id,
+      work_date: v.work_date,
+      start_time: v.start_time,
+      end_time: v.end_time || null,
+      description: v.description || null,
+      hours: duracao.hours,
+    })
+    .eq("id", v.id)
+    .select("id");
+  if (error || !data?.length) {
+    if (error) console.error("updateWorklog:", error.message);
+    return { ok: false, error: "Não foi possível corrigir o registo." };
+  }
+  for (const car of new Set([cur.car_id, v.car_id])) revalidatePublic(`/admin/oficina/${car}`);
+  revalidatePublic("/admin/oficina");
+  revalidatePublic("/admin/horas");
+  return { ok: true };
+}
+
 /** As mensagens das funções da BD já estão em português; o resto não se mostra. */
 function rpcMessage(message: string, fallback: string): string {
-  return /oficina|preparada|rascunho|permissão|não encontrada|dados inválidos|tipo inválido/i.test(message) ? message : fallback;
+  return /oficina|preparada|rascunho|permissão|não encontrada|dados inválidos|tipo inválido|motivo|garantia|reparação|entregue|vendida|publicada/i.test(message)
+    ? message
+    : fallback;
 }
 
 function revalidateVehicle(id: string) {

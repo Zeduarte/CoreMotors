@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { createTimeEntry, deleteTimeEntry, updateTimeEntry } from "@/lib/actions/hours";
+import { createWorklog, deleteWorklog, updateWorklog } from "@/lib/actions/workshop";
+import type { PickableVehicle } from "@/lib/workshop";
 import { usePopupClose } from "@/components/admin/Popup";
 import type { HoursEntry } from "@/lib/hours";
 
@@ -24,18 +26,24 @@ const h = (n: number) => `${n.toLocaleString("pt-PT")} h`;
  * Formulário para registar uma tarefa que não é numa viatura. Dentro de um
  * popup (`bare`) não tem cartão nem título, e fecha-o depois de registar.
  */
-export function HoursForm({ bare = false }: { bare?: boolean }) {
+export function HoursForm({ bare = false, vehicles }: { bare?: boolean; vehicles?: PickableVehicle[] }) {
   const router = useRouter();
   const closePopup = usePopupClose();
   const [pending, startTransition] = useTransition();
   const formRef = useRef<HTMLFormElement>(null);
 
+  const [where, setWhere] = useState("oficina");
+  const onVehicle = where !== "oficina";
+
   function add(formData: FormData) {
     startTransition(async () => {
-      const res = await createTimeEntry(formData);
+      // Numa viatura vai para as horas da viatura (Oficina); senão, horas da oficina.
+      if (onVehicle) formData.set("car_id", where);
+      const res = onVehicle ? await createWorklog(formData) : await createTimeEntry(formData);
       if (res.ok) {
         toast.success("Horas registadas.");
         formRef.current?.reset();
+        setWhere("oficina");
         router.refresh();
         closePopup?.();
       } else {
@@ -51,10 +59,14 @@ export function HoursForm({ bare = false }: { bare?: boolean }) {
           Registar horas
         </h2>
       )}
-      <p className="text-xs text-paper/50">
-        Para trabalho que não é numa viatura. As horas feitas numa mota ou carro
-        registam-se na Oficina e aparecem aqui sozinhas.
-      </p>
+      {vehicles ? (
+        <VehiclePicker value={where} onChange={setWhere} vehicles={vehicles} />
+      ) : (
+        <p className="text-xs text-paper/50">
+          Para trabalho que não é numa viatura (arrumações, gestão…). As horas feitas numa mota ou carro
+          registam-se na Oficina e aparecem aqui sozinhas.
+        </p>
+      )}
       <div className="grid gap-3 sm:grid-cols-3">
         <div>
           <span className="field-label">Data</span>
@@ -74,11 +86,11 @@ export function HoursForm({ bare = false }: { bare?: boolean }) {
         Terminou no dia seguinte (passou da meia-noite)
       </label>
       <div>
-        <span className="field-label">Tarefa</span>
+        <span className="field-label">{onVehicle ? "Trabalho realizado (opcional)" : "Tarefa"}</span>
         <textarea
           name="description"
           rows={2}
-          required
+          required={!onVehicle}
           maxLength={500}
           placeholder="Ex.: Limpeza da oficina; atendimento a clientes; ida buscar peças…"
           className="field"
@@ -88,6 +100,48 @@ export function HoursForm({ bare = false }: { bare?: boolean }) {
         {pending ? "A guardar…" : "Registar"}
       </button>
     </form>
+  );
+}
+
+/** Onde foi o trabalho: na oficina (arrumações, gestão) ou numa viatura. */
+function VehiclePicker({
+  value,
+  onChange,
+  vehicles,
+  name,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  vehicles: PickableVehicle[];
+  name?: string;
+}) {
+  const inWs = vehicles.filter((v) => v.inWorkshop);
+  const rest = vehicles.filter((v) => !v.inWorkshop);
+  return (
+    <label className="block">
+      <span className="field-label">Onde</span>
+      <select name={name} value={value} onChange={(e) => onChange(e.target.value)} className="field">
+        <option value="oficina">🔧 Oficina (arrumações, gestão…)</option>
+        {inWs.length > 0 && (
+          <optgroup label="Viaturas na oficina">
+            {inWs.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.label}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {rest.length > 0 && (
+          <optgroup label="Outras viaturas">
+            {rest.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.label}
+              </option>
+            ))}
+          </optgroup>
+        )}
+      </select>
+    </label>
   );
 }
 
@@ -101,8 +155,14 @@ export function HoursList({
   canOpenWorkshop,
   currentUserId,
   isAdmin,
+  manageableVehicle = [],
+  vehicles = [],
 }: {
   entries: HoursEntry[];
+  /** Registos de viatura que quem vê pode corrigir/apagar (os seus e os de quem está abaixo). */
+  manageableVehicle?: string[];
+  /** Viaturas para mudar a viatura de um registo ao corrigi-lo. */
+  vehicles?: PickableVehicle[];
   /** Nomes das pessoas, quando se veem as horas de mais do que uma. */
   people?: Record<string, string>;
   canOpenWorkshop: boolean;
@@ -114,7 +174,7 @@ export function HoursList({
     return (
       <div className="card grid place-items-center p-12 text-center">
         <p className="text-3xl">⏱️</p>
-        <p className="mt-2 text-sm text-paper/50">Sem horas registadas neste mês.</p>
+        <p className="mt-2 text-sm text-paper/50">Sem horas para estes filtros.</p>
       </div>
     );
   }
@@ -145,7 +205,10 @@ export function HoursList({
                 entry={e}
                 people={people}
                 canOpenWorkshop={canOpenWorkshop}
-                canEdit={e.kind === "other" && (isAdmin || e.personId === currentUserId)}
+                canEdit={
+                  e.kind === "other" ? isAdmin || e.personId === currentUserId : manageableVehicle.includes(e.id)
+                }
+                vehicles={vehicles}
               />
             ))}
           </ul>
@@ -161,11 +224,13 @@ function HoursRow({
   people,
   canOpenWorkshop,
   canEdit,
+  vehicles,
 }: {
   entry: HoursEntry;
   people?: Record<string, string>;
   canOpenWorkshop: boolean;
   canEdit: boolean;
+  vehicles: PickableVehicle[];
 }) {
   const router = useRouter();
   const [editing, setEditing] = useState(false);
@@ -175,7 +240,7 @@ function HoursRow({
   function remove() {
     if (!confirm("Apagar este registo de horas?")) return;
     startTransition(async () => {
-      const res = await deleteTimeEntry(e.id);
+      const res = e.kind === "vehicle" ? await deleteWorklog(e.id) : await deleteTimeEntry(e.id);
       if (res.ok) {
         toast.success("Registo apagado.");
         router.refresh();
@@ -191,7 +256,7 @@ function HoursRow({
     fd.set("id", e.id);
     startTransition(async () => {
       setError("");
-      const res = await updateTimeEntry(fd);
+      const res = e.kind === "vehicle" ? await updateWorklog(fd) : await updateTimeEntry(fd);
       if (!res.ok) return setError(res.error ?? "Não foi possível guardar.");
       toast.success("Horas corrigidas.");
       setEditing(false);
@@ -204,6 +269,19 @@ function HoursRow({
       <li className="card p-4">
         <form onSubmit={save}>
           <fieldset disabled={pending} className="space-y-3">
+            {e.kind === "vehicle" && e.vehicle && (
+              <label className="block">
+                <span className="field-label">Viatura</span>
+                <select name="car_id" defaultValue={e.vehicle.id} className="field">
+                  {!vehicles.some((v) => v.id === e.vehicle!.id) && <option value={e.vehicle.id}>{e.vehicle.label}</option>}
+                  {vehicles.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <div className="grid gap-3 sm:grid-cols-3">
               <div>
                 <span className="field-label">Data</span>
@@ -228,13 +306,13 @@ function HoursRow({
               Terminou no dia seguinte (passou da meia-noite)
             </label>
             <div>
-              <span className="field-label">Tarefa</span>
+              <span className="field-label">{e.kind === "vehicle" ? "Trabalho realizado" : "Tarefa"}</span>
               <textarea
                 name="description"
                 rows={2}
-                required
+                required={e.kind === "other"}
                 maxLength={500}
-                defaultValue={e.description}
+                defaultValue={e.kind === "vehicle" && e.description === "Trabalho na viatura" ? "" : e.description}
                 className="field"
                 autoFocus
               />

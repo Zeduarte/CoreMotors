@@ -2,10 +2,11 @@
 
 import { ActionForm, Field } from "./ActionForm";
 import { finishWorklog } from "@/lib/actions/operations";
-import { useRef, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
+import { Popup } from "./Popup";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { createWorklog, deleteWorklog } from "@/lib/actions/workshop";
+import { createWorklog, deleteWorklog, updateWorklog } from "@/lib/actions/workshop";
 import type { VehicleTaskRow } from "@/lib/supabase/database.types";
 
 /** "HH:MM:SS" ou "HH:MM" → "HH:MM". */
@@ -43,6 +44,7 @@ export function TaskManager({
   const [pending, startTransition] = useTransition();
   const formRef = useRef<HTMLFormElement>(null);
 
+  const [editing, setEditing] = useState<VehicleTaskRow | null>(null);
   const totalHours = initial.reduce((s, t) => s + Number(t.hours || 0), 0);
   const defaultStart = lastEnd || nowHM();
 
@@ -55,6 +57,19 @@ export function TaskManager({
         router.refresh();
       } else {
         toast.error(res.error ?? "Erro ao registar.");
+      }
+    });
+  }
+
+  function save(formData: FormData) {
+    startTransition(async () => {
+      const res = await updateWorklog(formData);
+      if (res.ok) {
+        toast.success("Horas corrigidas.");
+        setEditing(null);
+        router.refresh();
+      } else {
+        toast.error(res.error ?? "Erro ao guardar.");
       }
     });
   }
@@ -182,6 +197,17 @@ export function TaskManager({
                 <button
                   type="button"
                   disabled={pending}
+                  onClick={() => setEditing(t)}
+                  aria-label="Corrigir registo"
+                  className="shrink-0 rounded-md px-2 py-1 text-xs text-paper/40 hover:bg-white/10 hover:text-paper"
+                >
+                  ✎
+                </button>
+              )}
+              {manageable.includes(t.id) && (
+                <button
+                  type="button"
+                  disabled={pending}
                   onClick={() => remove(t.id)}
                   aria-label="Apagar registo"
                   className="shrink-0 rounded-md px-2 py-1 text-xs text-paper/40 hover:bg-red-500/15 hover:text-red-300"
@@ -192,6 +218,50 @@ export function TaskManager({
             </li>
           ))}
         </ul>
+      )}
+
+      {editing && (
+        <Popup title="Corrigir horas" onClose={() => setEditing(null)}>
+          <form action={save} className="space-y-3">
+            <input type="hidden" name="id" value={editing.id} />
+            <input type="hidden" name="car_id" value={carId} />
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <span className="field-label">Data</span>
+                <input name="work_date" type="date" defaultValue={editing.work_date} className="field" required />
+              </div>
+              <div>
+                <span className="field-label">Início</span>
+                <input name="start_time" type="time" defaultValue={hm(editing.start_time)} className="field" required />
+              </div>
+              <div>
+                <span className="field-label">Fim</span>
+                <input name="end_time" type="time" defaultValue={hm(editing.end_time)} className="field" />
+              </div>
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 text-sm text-paper/70">
+              <input
+                type="checkbox"
+                name="overnight"
+                defaultChecked={!!editing.end_time && editing.end_time < editing.start_time}
+                className="h-4 w-4 shrink-0 accent-accent"
+              />
+              Terminou no dia seguinte
+            </label>
+            <div>
+              <span className="field-label">Trabalho realizado</span>
+              <textarea name="description" rows={2} defaultValue={editing.description ?? ""} className="field" />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="btn-ghost" onClick={() => setEditing(null)}>
+                Cancelar
+              </button>
+              <button type="submit" disabled={pending} className="btn-primary">
+                {pending ? "A guardar…" : "Guardar"}
+              </button>
+            </div>
+          </form>
+        </Popup>
       )}
     </div>
   );

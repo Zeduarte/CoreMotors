@@ -41,7 +41,9 @@ export const ADMIN_NAV: AdminNavItem[] = [
   { href: "/admin/utilizadores", label: "Utilizadores", short: "Utilizadores", icon: "users", exact: false, section: "utilizadores" },
   { href: "/admin/definicoes", label: "Definições", short: "Definições", icon: "settings", exact: false, section: "definicoes" },
   { href: "/admin/financeiro", label: "Custos e margens", short: "Custos", icon: "euro", exact: false, section: "financeiro" },
-  { href: "/admin/oficina", label: "Oficina", short: "Oficina", icon: "tool", exact: false, section: "oficina" },
+  // Oficina: os veículos que lá estão, o material comprado e as horas.
+  { href: "/admin/oficina", label: "Veículos", short: "Veículos", icon: "tool", exact: false, section: "oficina" },
+  { href: "/admin/oficina/material", label: "Material", short: "Material", icon: "box", exact: false, section: "oficina" },
   { href: "/admin/horas", label: "Horas", short: "Horas", icon: "clock", exact: false, section: "horas" },
   { href: "/admin/partilhas", label: "Partilhas no Facebook", short: "Partilhas", icon: "share", exact: false, section: "partilhas" },
   // Dados pessoais e férias (/admin/perfil/…): de cada um, sem permissão própria.
@@ -56,7 +58,8 @@ export function isAdminNavActive(pathname: string, item: Pick<AdminNavItem, "hre
     ? pathname === item.href
     : pathname.startsWith(item.href) &&
         !(item.href === "/admin/leads" && pathname.startsWith("/admin/leads/agenda")) &&
-        !(item.href === "/admin/carros" && pathname === "/admin/carros/novo");
+        !(item.href === "/admin/carros" && pathname === "/admin/carros/novo") &&
+        !(item.href === "/admin/oficina" && pathname.startsWith("/admin/oficina/material"));
 }
 
 export type AdminNavGroup = {
@@ -82,7 +85,15 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
     short: "Viaturas",
     label: "Viaturas",
     icon: "car",
-    hrefs: ["/admin/carros", "/admin/carros/novo", "/admin/oficina", "/admin/financeiro"],
+    hrefs: ["/admin/carros", "/admin/carros/novo", "/admin/financeiro"],
+  },
+  // A oficina à parte: veículos, material e horas.
+  {
+    key: "oficina",
+    short: "Oficina",
+    label: "Oficina",
+    icon: "tool",
+    hrefs: ["/admin/oficina", "/admin/oficina/material", "/admin/horas"],
   },
   { key: "leads", short: "Leads", label: "Leads", icon: "mail", hrefs: ["/admin/leads", "/admin/leads/agenda"] },
   {
@@ -102,7 +113,7 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
     icon: "settings",
     hrefs: ["/admin/definicoes", "/admin/integracoes"],
   },
-  // O que é de cada um: os dados pessoais e férias, e as horas registadas.
-  { key: "perfil", short: "Perfil", label: "O meu perfil", icon: "user", hrefs: ["/admin/perfil", "/admin/horas"] },
+  // O que é de cada um: os dados pessoais e férias.
+  { key: "perfil", short: "Perfil", label: "O meu perfil", icon: "user", hrefs: ["/admin/perfil"] },
   { key: "gestao", short: "Gestão", label: "Gestão", icon: "shield", hrefs: ["/admin/gestao"] },
 ];

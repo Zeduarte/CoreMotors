@@ -466,6 +466,32 @@ type VehicleTasksInsert = {
 };
 type VehicleTasksUpdate = Partial<VehicleTasksInsert>;
 
+// ---- oficina: entradas, parceiros e material (0063) -------------------------
+export type WorkshopPurpose = "sale" | "warranty" | "external";
+type WorkshopVisitsRow = {
+  id: string;
+  car_id: string;
+  purpose: WorkshopPurpose;
+  previous_status: string | null;
+  entered_at: string;
+  left_at: string | null;
+  created_by: string | null;
+};
+type PartnersRow = { id: string; name: string; created_by: string | null; created_at: string };
+type WorkshopMaterialsRow = {
+  id: string;
+  car_id: string | null;
+  partner_id: string;
+  description: string;
+  quantity: number;
+  amount: number;
+  bought_on: string;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 // ---- time_entries (horas fora das viaturas, por utilizador) ----------------
 type TimeEntriesRow = {
   id: string;
@@ -1162,6 +1188,9 @@ export type Database = {
         Update: VehicleTasksUpdate;
         Relationships: [];
       };
+      workshop_visits: Table<WorkshopVisitsRow, "car_id">;
+      partners: Table<PartnersRow, "name">;
+      workshop_materials: Table<WorkshopMaterialsRow, "partner_id" | "description" | "amount">;
       time_entries: {
         Row: TimeEntriesRow;
         Insert: TimeEntriesInsert;
@@ -1363,6 +1392,18 @@ export type Database = {
         Args: { vehicle: string };
         Returns: undefined;
       };
+      workshop_intake_new: {
+        Args: { vehicle_name: string; plate: string; selected_type: string; purpose: WorkshopPurpose };
+        Returns: string;
+      };
+      workshop_intake_existing: {
+        Args: { vehicle: string; purpose: WorkshopPurpose };
+        Returns: undefined;
+      };
+      workshop_deliver: {
+        Args: { vehicle: string };
+        Returns: undefined;
+      };
       return_vehicle_to_workshop: {
         Args: { vehicle: string };
         Returns: undefined;
@@ -1433,6 +1474,9 @@ export type LeadRow = LeadsRow;
 export type ProfileRow = ProfilesRow;
 export type VehicleTaskRow = VehicleTasksRow;
 export type TimeEntryRow = TimeEntriesRow;
+export type WorkshopVisitRow = WorkshopVisitsRow;
+export type PartnerRow = PartnersRow;
+export type WorkshopMaterialRow = WorkshopMaterialsRow;
 export type ChannelListingRow = ChannelListingsRow;
 export type ChannelListingInsert = ChannelListingsInsert;
 
