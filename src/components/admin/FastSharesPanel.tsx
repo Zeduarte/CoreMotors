@@ -78,6 +78,7 @@ import {
   describeSchedule,
 } from "@/lib/fb-discovery";
 import {
+  fastAutoDone,
   fastForgetLogin,
   fastHello,
   fastSaveLogin,
@@ -678,9 +679,14 @@ export function FastSharesPanel({
     seconds: number,
     base: Omit<Job, "countdown" | "detail">,
   ) {
-    for (let left = seconds; left > 0 && !stopRef.current; left--) {
+    // Pelo relógio e não por contagem de segundos: num separador em segundo
+    // plano (horários) o Chrome abranda os temporizadores, e a espera não deve
+    // esticar por isso.
+    const end = Date.now() + seconds * 1000;
+    for (let left = seconds; left > 0 && !stopRef.current; ) {
       setJob({ ...base, detail: null, countdown: left });
-      await sleep(1000);
+      await sleep(Math.min(1000, end - Date.now()));
+      left = Math.ceil((end - Date.now()) / 1000);
     }
   }
 
@@ -1001,38 +1007,43 @@ export function FastSharesPanel({
     autoDone.current = true;
     const item = stateRef.current.schedules.find((x) => x.id === autoId);
     router.replace("/admin/partilhas/fast");
-    if (!item || !item.enabled) return;
-    if (worksFor && item.profileId !== worksFor) return;
+    if (!item || !item.enabled) return void fastAutoDone();
+    if (worksFor && item.profileId !== worksFor) return void fastAutoDone();
     void (async () => {
-      // Vários perfis do Chrome podem ter o mesmo horário: só um o corre.
-      let mine = false;
       try {
-        mine = await claimSchedule(sb, item.id);
-      } catch (e) {
-        toast.error(
-          e instanceof Error ? e.message : "Não consegui marcar o horário.",
+        // Vários perfis do Chrome podem ter o mesmo horário: só um o corre.
+        let mine = false;
+        try {
+          mine = await claimSchedule(sb, item.id);
+        } catch (e) {
+          toast.error(
+            e instanceof Error ? e.message : "Não consegui marcar o horário.",
+          );
+          return;
+        }
+        if (!mine) {
+          toast.info("Este horário já correu noutro perfil do Chrome.");
+          return;
+        }
+        const ranAt = new Date().toISOString();
+        setState((s) => ({
+          ...s,
+          selectedProfileId: item.profileId,
+          ...(item.adId ? { selectedAdId: item.adId } : {}),
+          schedules: s.schedules.map((x) =>
+            x.id === item.id ? { ...x, lastRunAt: ranAt } : x,
+          ),
+        }));
+        toast.info(
+          `Horário: ${item.kind === "join" ? "procurar e aderir a grupos" : "partilhar"} (${describeSchedule(item.weekdays, item.at)}, ${item.limit} grupos).`,
         );
-        return;
+        if (item.kind === "join") await runJoins(item.profileId, item.limit);
+        else if (item.adId)
+          await shareAd(item.adId, { limit: item.limit, wrap: true });
+      } finally {
+        // Fecha o separador do backoffice que a extensão abriu para o horário.
+        await fastAutoDone();
       }
-      if (!mine) {
-        toast.info("Este horário já correu noutro perfil do Chrome.");
-        return;
-      }
-      const ranAt = new Date().toISOString();
-      setState((s) => ({
-        ...s,
-        selectedProfileId: item.profileId,
-        ...(item.adId ? { selectedAdId: item.adId } : {}),
-        schedules: s.schedules.map((x) =>
-          x.id === item.id ? { ...x, lastRunAt: ranAt } : x,
-        ),
-      }));
-      toast.info(
-        `Horário: ${item.kind === "join" ? "procurar e aderir a grupos" : "partilhar"} (${describeSchedule(item.weekdays, item.at)}, ${item.limit} grupos).`,
-      );
-      if (item.kind === "join") await runJoins(item.profileId, item.limit);
-      else if (item.adId)
-        await shareAd(item.adId, { limit: item.limit, wrap: true });
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoId, loaded, ext.state]);

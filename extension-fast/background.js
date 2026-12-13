@@ -86,6 +86,14 @@ async function handle(msg, sender) {
   if (msg.type === "forgetLogin") return { ok: true, result: await forgetLogin(msg.payload || {}) };
   // Os horários não usam o Facebook: respondem mesmo a meio de outro pedido.
   if (msg.type === "setSchedules") return { ok: true, result: await setSchedules(origin, msg.payload || {}) };
+  // O horário terminou: fecha o separador do backoffice que o tick abriu (só esse).
+  if (msg.type === "autoDone") {
+    const { autoTabId } = await chrome.storage.local.get("autoTabId");
+    if (autoTabId !== sender.tab.id) return { ok: true, result: { closed: false } };
+    await chrome.storage.local.remove("autoTabId");
+    setTimeout(() => chrome.tabs.remove(sender.tab.id).catch(() => {}), 1500);
+    return { ok: true, result: { closed: true } };
+  }
   if (job) return { ok: false, error: "A extensão Fast já está a meio de outro pedido. Espere que termine." };
 
   job = msg.type;
@@ -390,7 +398,14 @@ async function tick() {
     if (!isDue(item, now, ranOn[item.id])) continue;
     ranOn[item.id] = now.day;
     await chrome.storage.local.set({ ranOn });
-    await chrome.tabs.create({ url: `${schedules.origin}/admin/partilhas/fast?auto=${encodeURIComponent(item.id)}`, active: true });
+    // A página do backoffice faz o trabalho, mas abre em segundo plano (sem
+    // ficar à frente nem roubar o foco) e fecha-se no fim (autoDone): à vista
+    // fica só a janela do Facebook a partilhar.
+    const tab = await chrome.tabs.create({
+      url: `${schedules.origin}/admin/partilhas/fast?auto=${encodeURIComponent(item.id)}`,
+      active: false,
+    });
+    await chrome.storage.local.set({ autoTabId: tab.id });
     return; // um de cada vez: o próximo no minuto seguinte
   }
 }

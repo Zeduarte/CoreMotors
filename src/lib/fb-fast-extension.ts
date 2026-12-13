@@ -72,7 +72,8 @@ type Command =
         known: string[];
         names: string[];
       };
-    };
+    }
+  | { type: "autoDone" };
 
 export class FastExtensionError extends Error {
   constructor(
@@ -149,6 +150,18 @@ export async function fastHello(): Promise<FastHello> {
     logins: Array.isArray(h.logins) ? h.logins : [],
     sessions: Array.isArray(h.sessions) ? h.sessions : [],
   };
+}
+
+/**
+ * Fim de um horário: a extensão fecha este separador, se foi ela que o abriu
+ * para o horário. Nunca falha (uma extensão antiga não conhece o pedido).
+ */
+export async function fastAutoDone(): Promise<void> {
+  try {
+    await send({ type: "autoDone" }, 3000);
+  } catch {
+    // Extensão antiga ou a dormir: o separador fica aberto, como antes.
+  }
 }
 
 /** Guarda o email e a palavra-passe da conta na extensão (a página não os guarda). */
