@@ -492,6 +492,35 @@ type WorkshopMaterialsRow = {
   updated_at: string;
 };
 
+// ---- task_lists / tasks (Tarefas, 0064) ------------------------------------
+export type TaskListColor = "amber" | "blue" | "green" | "red" | "violet" | "gray";
+export type TaskRepeat = "daily" | "weekly" | "monthly" | "yearly";
+type TaskListsRow = {
+  id: string;
+  name: string;
+  color: TaskListColor;
+  position: number;
+  shared: boolean;
+  owner_id: string;
+  created_at: string;
+};
+type TasksRow = {
+  id: string;
+  list_id: string;
+  title: string;
+  notes: string | null;
+  due_on: string | null;
+  repeat: TaskRepeat | null;
+  starred: boolean;
+  assignee_id: string | null;
+  car_id: string | null;
+  position: number;
+  completed_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 // ---- time_entries (horas fora das viaturas, por utilizador) ----------------
 type TimeEntriesRow = {
   id: string;
@@ -1191,6 +1220,8 @@ export type Database = {
       workshop_visits: Table<WorkshopVisitsRow, "car_id">;
       partners: Table<PartnersRow, "name">;
       workshop_materials: Table<WorkshopMaterialsRow, "partner_id" | "description" | "amount">;
+      task_lists: Table<TaskListsRow, "name">;
+      tasks: Table<TasksRow, "list_id" | "title">;
       time_entries: {
         Row: TimeEntriesRow;
         Insert: TimeEntriesInsert;
@@ -1477,6 +1508,8 @@ export type TimeEntryRow = TimeEntriesRow;
 export type WorkshopVisitRow = WorkshopVisitsRow;
 export type PartnerRow = PartnersRow;
 export type WorkshopMaterialRow = WorkshopMaterialsRow;
+export type TaskListRow = TaskListsRow;
+export type TaskRow = TasksRow;
 export type ChannelListingRow = ChannelListingsRow;
 export type ChannelListingInsert = ChannelListingsInsert;
 

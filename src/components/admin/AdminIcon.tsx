@@ -113,6 +113,12 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M12 6v6l4 2" />
     </>
   ),
+  check: (
+    <>
+      <circle cx="12" cy="12" r="10" />
+      <path d="m8 12.5 2.5 2.5L16 9.5" />
+    </>
+  ),
   bell: (
     <>
       <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />

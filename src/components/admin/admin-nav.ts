@@ -46,6 +46,8 @@ export const ADMIN_NAV: AdminNavItem[] = [
   { href: "/admin/oficina/material", label: "Material", short: "Material", icon: "box", exact: false, section: "oficina" },
   { href: "/admin/horas", label: "Horas", short: "Horas", icon: "clock", exact: false, section: "horas" },
   { href: "/admin/partilhas", label: "Partilhas no Facebook", short: "Partilhas", icon: "share", exact: false, section: "partilhas" },
+  // As tarefas da equipa e de cada um (à maneira do Google Tasks): toda a gente.
+  { href: "/admin/tarefas", label: "Tarefas", short: "Tarefas", icon: "check", exact: false, section: null },
   // Dados pessoais e férias (/admin/perfil/…): de cada um, sem permissão própria.
   { href: "/admin/perfil", label: "Os meus dados e férias", short: "Perfil", icon: "user", exact: false, section: null },
   // A versão do site (Core / Core2) e o que é da plataforma: só o acesso core.
@@ -95,6 +97,7 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
     icon: "tool",
     hrefs: ["/admin/oficina", "/admin/oficina/material", "/admin/horas"],
   },
+  { key: "tarefas", short: "Tarefas", label: "Tarefas", icon: "check", hrefs: ["/admin/tarefas"] },
   { key: "leads", short: "Leads", label: "Leads", icon: "mail", hrefs: ["/admin/leads", "/admin/leads/agenda"] },
   {
     key: "marketing",
