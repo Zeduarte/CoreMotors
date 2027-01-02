@@ -17,6 +17,8 @@ export interface FastHello {
   logins: string[];
   /** As contas do Facebook com sessão guardada na extensão (só os ids). */
   sessions: string[];
+  /** O Chrome está a meio de um trabalho (deste ou de outro site). */
+  busy: boolean;
 }
 
 export interface FastShareResult {
@@ -56,6 +58,10 @@ type Command =
       };
     }
   | { type: "setSchedules"; payload: { items: FastScheduleItem[] } }
+  | {
+      type: "setRemote";
+      payload: { url: string; anonKey: string; key: string };
+    }
   | {
       type: "saveLogin";
       payload: { profileId: string; email: string; password: string };
@@ -149,6 +155,7 @@ export async function fastHello(): Promise<FastHello> {
     fbUserId: h.fbUserId ?? null,
     logins: Array.isArray(h.logins) ? h.logins : [],
     sessions: Array.isArray(h.sessions) ? h.sessions : [],
+    busy: !!h.busy,
   };
 }
 
@@ -261,6 +268,21 @@ export function fastSetSchedules(
 ): Promise<{ saved: number }> {
   return send<{ saved: number }>(
     { type: "setSchedules", payload: { items } },
+    5000,
+  );
+}
+
+/**
+ * Entrega à extensão a chave deste Chrome, para ela saber dos pedidos feitos no
+ * telemóvel («Partilhar remotamente») mesmo com esta página fechada.
+ */
+export function fastSetRemote(
+  url: string,
+  anonKey: string,
+  key: string,
+): Promise<{ saved: boolean }> {
+  return send<{ saved: boolean }>(
+    { type: "setRemote", payload: { url, anonKey, key } },
     5000,
   );
 }

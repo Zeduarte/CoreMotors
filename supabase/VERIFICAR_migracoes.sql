@@ -1,4 +1,4 @@
--- Que migrações já estão aplicadas nesta base de dados? (0001 → 0064)
+-- Que migrações já estão aplicadas nesta base de dados? (0001 → 0065)
 --
 -- Cole isto no Supabase → SQL Editor e carregue em Run. Cada linha diz se a
 -- migração está aplicada, pela presença de algo que só ela cria; a última
@@ -204,7 +204,11 @@ with m(migracao, aplicada) as (values
   ('0064_tarefas',
     to_regclass('public.task_lists') is not null
     and to_regclass('public.tasks') is not null
-    and to_regprocedure('public.task_list_visible(uuid)') is not null)
+    and to_regprocedure('public.task_list_visible(uuid)') is not null),
+  ('0065_partilhar_remotamente',
+    to_regclass('public.fb_fast_devices') is not null
+    and to_regclass('public.fb_fast_remote') is not null
+    and to_regprocedure('public.fb_fast_remote_ping(uuid)') is not null)
 )
 select migracao, estado from (
   select migracao, case when aplicada then 'aplicada' else 'FALTA' end as estado

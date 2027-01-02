@@ -12,12 +12,15 @@ export const dynamic = "force-dynamic";
  * Partilhas Fast» faz os cliques; cada execução fica no histórico. Também
  * procura e adere a grupos novos e corre horários.
  */
-type SearchParams = Promise<{ auto?: string }>;
+type SearchParams = Promise<{ auto?: string; remoto?: string }>;
+
+const UUID = /^[0-9a-f-]{36}$/i;
 
 export default async function PartilhasFastPage({ searchParams }: { searchParams: SearchParams }) {
   const me = await requireSection("partilhas");
   // ?auto=<id>: a extensão abriu a página à hora de um horário.
-  const { auto } = await searchParams;
+  // ?remoto=<id>: abriu-a por causa de um pedido «Partilhar remotamente».
+  const { auto, remoto } = await searchParams;
   // Num site só de carros (ou só de motas), os anúncios são só desse tipo.
   const vehicleTypes = await getAllowedVehicleTypes();
   return (
@@ -25,7 +28,8 @@ export default async function PartilhasFastPage({ searchParams }: { searchParams
       userId={me.id}
       extensionZip="/extensao/coremotors-partilhas-fast.zip"
       extensionVersion={fastManifest.version}
-      autoId={auto && /^[0-9a-f-]{36}$/i.test(auto) ? auto : null}
+      autoId={auto && UUID.test(auto) ? auto : null}
+      remoteId={remoto && UUID.test(remoto) ? remoto : null}
       vehicleTypes={vehicleTypes}
     />
   );

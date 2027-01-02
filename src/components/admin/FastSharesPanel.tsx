@@ -55,6 +55,7 @@ import { isFacebookUrl, isOlderVersion } from "@/lib/fb-shares";
 import { createBrowserClient } from "@supabase/ssr";
 import {
   EMPTY_ROWS,
+  FastDbError,
   activeWorker,
   applyOps,
   claimAccount,
@@ -69,6 +70,20 @@ import {
   type FastRows,
   type FastWorker,
 } from "@/lib/fb-fast-db";
+import {
+  beatRemote,
+  cancelRemote,
+  claimRemote,
+  finishRemote,
+  loadRemote,
+  pingRemote,
+  registerDevice,
+  remoteNotice,
+  remoteResult,
+  sendRemote,
+  type RemoteData,
+  type RemoteNotice,
+} from "@/lib/fb-fast-remote";
 import {
   JOIN_DONE,
   JOIN_RECOMMENDED_PER_DAY,
@@ -85,6 +100,7 @@ import {
   fastSwitchAccount,
   fastJoinFirst,
   fastReadPicker,
+  fastSetRemote,
   fastSetSchedules,
   fastShare,
 } from "@/lib/fb-fast-extension";
@@ -125,6 +141,14 @@ type Job = {
 };
 
 type View = "anuncios" | "grupos" | "horarios";
+
+type ShareOptions = {
+  limit?: number;
+  wrap?: boolean;
+  /** Antes de cada grupo (um pedido remoto vê aqui se foi cancelado). */
+  beforeGroup?: () => Promise<void>;
+};
+type ShareCount = { published: number; tried: number };
 
 /** De quanto em quanto tempo o painel vê o que os outros perfis do Chrome fizeram. */
 const POLL_MS = 8000;
@@ -179,11 +203,20 @@ const JOIN_CLASS: Record<FastJoin["status"], string> = {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+
 /** O cliente Supabase do browser, sem os tipos gerados (as tabelas fb_fast_* são novas). */
 function createSupabase() {
-  return createBrowserClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+  return createBrowserClient(SUPABASE_URL, SUPABASE_KEY);
+}
+
+/** Telemóvel ou tablet: não dá para instalar lá a extensão. */
+function isHandheld(): boolean {
+  const { userAgent, maxTouchPoints } = window.navigator;
+  return (
+    /Android|iPhone|iPad|iPod|Mobile/i.test(userAgent) ||
+    (/Macintosh/.test(userAgent) && maxTouchPoints > 1) // o iPad diz que é um Mac
   );
 }
 
@@ -202,12 +235,15 @@ export function FastSharesPanel({
   extensionZip,
   extensionVersion,
   autoId,
+  remoteId = null,
   vehicleTypes = ["car", "motorcycle"],
 }: {
   userId: string;
   extensionZip: string;
   extensionVersion: string;
   autoId: string | null;
+  /** O pedido do telemóvel que a extensão abriu esta página para fazer. */
+  remoteId?: string | null;
   /** Os tipos que este site vende e o utilizador gere (num site só de carros, só carros). */
   vehicleTypes?: FastVehicleType[];
 }) {
@@ -424,7 +460,7 @@ export function FastSharesPanel({
       });
       if (!ok) {
         const p = profileOf(stateRef.current, profileId);
-        toast.error(
+        problem(
           `A conta «${p?.label ?? ""}» está a trabalhar noutro perfil do Chrome. Espere que termine (ou 3 minutos sem sinal dele).`,
         );
         return false;
@@ -432,7 +468,7 @@ export function FastSharesPanel({
       jobAccountRef.current = profileId;
       return true;
     } catch (e) {
-      toast.error(
+      problem(
         e instanceof Error ? e.message : "Não consegui reservar a conta.",
       );
       return false;
@@ -445,8 +481,10 @@ export function FastSharesPanel({
     if (id) await releaseAccount(sb, id, chromeId).catch(() => {});
   }
 
-  // Sinal de vida enquanto trabalha (também nas pausas longas entre adesões).
+  // Sinal de vida enquanto trabalha (também nas pausas longas entre adesões), e
+  // a cada grupo feito: quem pediu do telemóvel vê a contagem a andar.
   const jobActive = !!job;
+  const jobDone = job?.done ?? 0;
   useEffect(() => {
     if (!jobActive) return;
     const beat = () => {
@@ -463,7 +501,7 @@ export function FastSharesPanel({
     beat();
     const t = window.setInterval(beat, 30_000);
     return () => window.clearInterval(t);
-  }, [jobActive, sb, chromeId]);
+  }, [jobActive, jobDone, sb, chromeId]);
 
   const checkExtension = useCallback(async () => {
     setExt({ state: "checking" });
@@ -536,6 +574,13 @@ export function FastSharesPanel({
   );
   const ad = scoped.ads.find((a) => a.id === scoped.selectedAdId) ?? null;
 
+  /** O que correu mal no último trabalho: um pedido remoto leva-o de volta ao telemóvel. */
+  const problemRef = useRef<string | null>(null);
+  function problem(message: string) {
+    problemRef.current = message;
+    toast.error(message);
+  }
+
   /**
    * Põe o Chrome na conta do Facebook do perfil, antes de qualquer trabalho:
    * se já lá está segue; senão a extensão repõe a sessão guardada dessa conta
@@ -546,7 +591,7 @@ export function FastSharesPanel({
     if (!p) return null;
     if (worksFor && worksFor !== profileId) {
       const mine = profileOf(stateRef.current, worksFor);
-      toast.error(
+      problem(
         `Este perfil do Chrome trabalha para «${mine?.label ?? "outra conta"}». Partilhe «${p.label}» no perfil do Chrome dela (ou mude em «Este Chrome trabalha para»).`,
       );
       return null;
@@ -555,11 +600,11 @@ export function FastSharesPanel({
     try {
       h = await fastHello();
     } catch {
-      toast.error("A extensão Fast não está ligada neste Chrome.");
+      problem("A extensão Fast não está ligada neste Chrome.");
       return null;
     }
     if (!h.paired) {
-      toast.error("Este site não está autorizado na extensão Fast.");
+      problem("Este site não está autorizado na extensão Fast.");
       return null;
     }
     setExt({
@@ -582,12 +627,12 @@ export function FastSharesPanel({
       if (!p.fbUserId && h.fbUserId) {
         const other = profileWithFb(stateRef.current, h.fbUserId, p.id);
         if (!other) return done(h.fbUserId);
-        toast.error(
+        problem(
           `A conta do Facebook aberta neste Chrome é a de «${other.label}». Guarde o login de «${p.label}» para o Fast entrar nela.`,
         );
         return null;
       }
-      toast.error(
+      problem(
         h.fbUserId
           ? `O Chrome está noutra conta do Facebook. Guarde o login de «${p.label}» (botão ⚙) para o Fast trocar sozinho.`
           : `Sem sessão no Facebook. Guarde o login de «${p.label}» (botão ⚙) ou entre em facebook.com.`,
@@ -612,7 +657,7 @@ export function FastSharesPanel({
       const r = await fastSwitchAccount(p.id, p.fbUserId, known, names);
       const other = profileWithFb(stateRef.current, r.fbUserId, p.id);
       if (other) {
-        toast.error(
+        problem(
           `Entrou na conta do Facebook de «${other.label}». Confirme o email guardado em «${p.label}».`,
         );
         return null;
@@ -621,7 +666,7 @@ export function FastSharesPanel({
         toast.success(`Agora no Facebook como «${p.label}».`);
       return done(r.fbUserId);
     } catch (e) {
-      toast.error(
+      problem(
         e instanceof Error ? e.message : "Não consegui entrar na conta.",
       );
       return null;
@@ -666,7 +711,7 @@ export function FastSharesPanel({
         );
       return { ...cur, id: r.fbUserId, groups: m.groups, readAt };
     } catch (e) {
-      toast.error(
+      problem(
         e instanceof Error ? e.message : "Não consegui ler a lista de grupos.",
       );
       return null;
@@ -699,14 +744,14 @@ export function FastSharesPanel({
    */
   async function shareAd(
     adId: string,
-    opts: { limit?: number; wrap?: boolean } = {},
-  ) {
+    opts: ShareOptions = {},
+  ): Promise<ShareCount | null> {
     const target = stateRef.current.ads.find((a) => a.id === adId);
-    if (!target || job) return;
+    if (!target || job) return null;
     if (!(await claim(target.profileId, `A partilhar «${target.name}»`)))
-      return;
+      return null;
     try {
-      await shareAdInner(adId, opts);
+      return await shareAdInner(adId, opts);
     } finally {
       await release();
     }
@@ -714,12 +759,12 @@ export function FastSharesPanel({
 
   async function shareAdInner(
     adId: string,
-    opts: { limit?: number; wrap?: boolean },
-  ) {
+    opts: ShareOptions,
+  ): Promise<ShareCount | null> {
     const target = stateRef.current.ads.find((a) => a.id === adId);
-    if (!target) return;
+    if (!target) return null;
     const fb = await ensureProfile(target.profileId);
-    if (!fb) return;
+    if (!fb) return null;
     stopRef.current = false;
 
     // A lista da conta: lida da janela de partilha na primeira vez (e de 12 em 12 horas, para juntar grupos novos).
@@ -730,18 +775,18 @@ export function FastSharesPanel({
       Date.now() - new Date(acc.readAt).getTime() > REFRESH_AFTER_MS
     ) {
       const read = await refreshGroups(target.url, acc.groups.length > 0);
-      if (!read) return;
+      if (!read) return null;
       acc = read;
     }
-    if (stopRef.current) return;
+    if (stopRef.current) return null;
 
     try {
       let run = stateRef.current.runs[adId];
       if (run && run.fbUserId && run.fbUserId !== fb && run.entries.length) {
-        toast.error(
+        problem(
           `Esta execução foi feita com outra conta do Facebook (${run.fbUserId}). Carregue em «Nova execução» para começar com esta.`,
         );
-        return;
+        return null;
       }
       if (run && opts.wrap && cycleFinished(acc, target, run)) {
         setState((s) => archiveRun(s, adId, new Date()));
@@ -781,16 +826,20 @@ export function FastSharesPanel({
         opts.limit ?? target.batchSize,
       );
       if (!batch.length) {
-        toast.info(
-          "Chegou ao fim da lista de grupos para este anúncio. Carregue em «Nova execução» para recomeçar do início.",
-        );
-        return;
+        const end =
+          "Chegou ao fim da lista de grupos para este anúncio. Carregue em «Nova execução» para recomeçar do início.";
+        problemRef.current = end;
+        toast.info(end);
+        return null;
       }
       const runId = run.id;
       const title = `A partilhar «${target.name}»`;
       let previous: FastStatus | null = null;
       let published = 0;
+      let tried = 0;
       for (let i = 0; i < batch.length; i++) {
+        await opts.beforeGroup?.();
+        if (stopRef.current) break;
         const g = batch[i]!;
         setJob({
           kind: "share",
@@ -826,6 +875,7 @@ export function FastSharesPanel({
           stop = true;
         }
         previous = entry.status;
+        tried++;
         if (entry.status === "confirmed" || entry.status === "pending")
           published++;
         setState((s) => {
@@ -841,7 +891,7 @@ export function FastSharesPanel({
             : s;
         });
         if (stop) {
-          toast.error(
+          problem(
             `Parei em «${g.name}»: ${entry.reason || "o Facebook não deixou continuar."}`,
           );
           break;
@@ -858,6 +908,7 @@ export function FastSharesPanel({
       toast.success(
         `Lote terminado: ${published} publicado${published === 1 ? "" : "s"}.`,
       );
+      return { published, tried };
     } finally {
       setJob(null);
     }
@@ -1000,6 +1051,166 @@ export function FastSharesPanel({
     }
   }
 
+  // ---- Partilhar remotamente --------------------------------------------------
+  //
+  // Dois lados: quem pede (ex.: o telemóvel, que não precisa da extensão) grava
+  // o pedido e vai vendo como está; um Chrome com a extensão pronta regista-se,
+  // pergunta se há pedidos e faz as partilhas como se fosse aqui.
+
+  /** null = ainda não se sabe; "missing" = falta a migração 0065 nesta base de dados. */
+  const [remote, setRemote] = useState<RemoteData | "missing" | null>(null);
+  const [sending, setSending] = useState(false);
+  const [deviceKey, setDeviceKey] = useState<string | null>(null);
+  const remoteRunRef = useRef(false);
+
+  const refreshRemote = useCallback(async () => {
+    try {
+      setRemote(await loadRemote(sb));
+    } catch (e) {
+      if (e instanceof FastDbError && e.missing) setRemote("missing");
+      // sem rede: fica o que se sabia e tenta outra vez a seguir
+    }
+  }, [sb]);
+
+  const remoteOff = remote === "missing";
+  useEffect(() => {
+    if (!loaded || dbError || remoteOff) return;
+    void refreshRemote();
+    const t = window.setInterval(() => {
+      if (!document.hidden) void refreshRemote();
+    }, POLL_MS);
+    return () => window.clearInterval(t);
+  }, [loaded, dbError, remoteOff, refreshRemote]);
+
+  /** Espera que as alterações feitas no ecrã estejam gravadas no servidor. */
+  async function saved() {
+    await sleep(50); // o React ainda as pode não ter posto na fila
+    await queueRef.current;
+  }
+
+  async function shareRemotely(adId: string) {
+    if (sending) return;
+    setSending(true);
+    try {
+      await saved();
+      await sendRemote(sb, adId);
+      await refreshRemote();
+      toast.success("Pedido enviado ao computador.");
+    } catch (e) {
+      toast.error(
+        e instanceof Error ? e.message : "Não consegui enviar o pedido.",
+      );
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function cancelRemotely(id: string) {
+    try {
+      await cancelRemote(sb, id);
+      await refreshRemote();
+    } catch (e) {
+      toast.error(
+        e instanceof Error ? e.message : "Não consegui cancelar o pedido.",
+      );
+    }
+  }
+
+  // Este Chrome tem a extensão: regista-se e entrega-lhe a chave, para ela
+  // saber dos pedidos mesmo com esta página fechada.
+  const isWorker = loaded && !dbError && !remoteOff && ext.state === "ready";
+  const workerAccount = profileOf(state, worksFor || null)?.id ?? null;
+  const hasAccounts = state.profiles.length > 0;
+  useEffect(() => {
+    if (!isWorker || !hasAccounts) return;
+    let alive = true;
+    registerDevice(sb, chromeId, workerAccount)
+      .then((key) => {
+        if (!alive) return;
+        setDeviceKey(key);
+        // Uma extensão antiga não conhece o pedido: só se vê com esta página aberta.
+        return fastSetRemote(SUPABASE_URL, SUPABASE_KEY, key);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [isWorker, hasAccounts, workerAccount, sb, chromeId]);
+
+  /** Fica com o pedido, partilha e deixa o resultado para quem pediu. */
+  async function runRemote(id: string) {
+    if (remoteRunRef.current || job) return;
+    remoteRunRef.current = true;
+    try {
+      // O Chrome pode estar a partilhar para outro site: o pedido espera.
+      if ((await fastHello()).busy) return;
+      const adId = await claimRemote(sb, id, chromeId);
+      if (!adId) return;
+      const alive = async () => {
+        const status = await beatRemote(sb, id).catch(() => null);
+        if (status === "cancelled") stopRef.current = true;
+      };
+      const timer = window.setInterval(() => void alive(), 20_000);
+      let result = remoteResult(null, "O computador falhou a meio.");
+      try {
+        // Lê outra vez: o anúncio, os filtros ou a execução podem ter acabado de mudar no telemóvel.
+        await saved();
+        const fresh = await reload();
+        stateRef.current = fresh;
+        const target = fresh.ads.find((a) => a.id === adId);
+        if (!target) result = remoteResult(null, "O anúncio já não existe.");
+        else {
+          setState((s) => ({
+            ...s,
+            selectedProfileId: target.profileId,
+            selectedAdId: target.id,
+          }));
+          toast.info(`Pedido remoto: partilhar «${target.name}».`);
+          problemRef.current = null;
+          const count = await shareAd(adId, { beforeGroup: alive });
+          result = remoteResult(count, problemRef.current);
+          await saved();
+        }
+      } catch (e) {
+        result = remoteResult(
+          null,
+          e instanceof Error ? e.message : "O computador falhou a meio.",
+        );
+      } finally {
+        window.clearInterval(timer);
+        await finishRemote(sb, id, result.ok, result.message).catch(() => {});
+        void refreshRemote();
+      }
+    } catch {
+      // Sem rede ou sem extensão: o pedido fica à espera.
+    } finally {
+      remoteRunRef.current = false;
+    }
+  }
+  const runRemoteRef = useRef(runRemote);
+  runRemoteRef.current = runRemote;
+
+  // Com a página aberta no computador, os pedidos começam em segundos.
+  useEffect(() => {
+    if (!deviceKey || !isWorker) return;
+    const t = window.setInterval(async () => {
+      if (jobRef.current || remoteRunRef.current) return;
+      const id = await pingRemote(sb, deviceKey).catch(() => null);
+      if (id) await runRemoteRef.current(id);
+    }, POLL_MS);
+    return () => window.clearInterval(t);
+  }, [deviceKey, isWorker, sb]);
+
+  // A extensão abriu esta página para um pedido (?remoto=<id>): fá-lo e fecha o separador.
+  const remoteDone = useRef(false);
+  useEffect(() => {
+    if (!remoteId || remoteDone.current || !loaded || ext.state !== "ready")
+      return;
+    remoteDone.current = true;
+    router.replace("/admin/partilhas/fast");
+    void runRemoteRef.current(remoteId).finally(() => fastAutoDone());
+  }, [remoteId, loaded, ext.state, router]);
+
   // ---- Horários: correr o que a extensão pediu (?auto=<id>) ------------------
 
   useEffect(() => {
@@ -1066,6 +1277,26 @@ export function FastSharesPanel({
     );
 
   const busy = !!job;
+  // O pedido remoto do anúncio aberto (sem a migração 0065 o botão não aparece).
+  const lastRequest =
+    remote && remote !== "missing" && ad
+      ? (remote.requests.find((r) => r.ad_id === ad.id) ?? null)
+      : null;
+  const adRemote: AdRemote | null =
+    remote && remote !== "missing"
+      ? {
+          notice: lastRequest
+            ? remoteNotice(
+                lastRequest,
+                remote.devices,
+                workers[lastRequest.account_id],
+              )
+            : null,
+          sending,
+          onSend: (id) => void shareRemotely(id),
+          onCancel: () => lastRequest && void cancelRemotely(lastRequest.id),
+        }
+      : null;
   // Pode-se ver as outras contas enquanto este Chrome trabalha: o trabalho
   // segue com o anúncio e a conta com que começou.
   function selectProfile(id: string) {
@@ -1204,6 +1435,8 @@ export function FastSharesPanel({
           ad={ad}
           busy={busy}
           ready={ready}
+          noExtension={ext.state === "missing"}
+          remote={adRemote}
           onShare={(id) => void shareAd(id)}
           onStartOver={startOver}
           onOpenRun={setOpenRun}
@@ -1699,6 +1932,22 @@ function AccountDialog({
 
 type SetState = React.Dispatch<React.SetStateAction<FastState>>;
 
+/** «Partilhar remotamente» no anúncio aberto: o último pedido dele e o que se pode fazer. */
+type AdRemote = {
+  notice: RemoteNotice | null;
+  sending: boolean;
+  onSend: (adId: string) => void;
+  onCancel: () => void;
+};
+
+const REMOTE_DOT: Record<RemoteNotice["tone"], string> = {
+  wait: "animate-pulse bg-sky-400",
+  work: "animate-pulse bg-accent",
+  good: "bg-emerald-400",
+  bad: "bg-rose-400",
+  off: "bg-paper/30",
+};
+
 function AdsView({
   state,
   setState,
@@ -1708,6 +1957,8 @@ function AdsView({
   ad,
   busy,
   ready,
+  noExtension,
+  remote,
   onShare,
   onStartOver,
   onOpenRun,
@@ -1721,6 +1972,8 @@ function AdsView({
   ad: FastAd | null;
   busy: boolean;
   ready: boolean;
+  noExtension: boolean;
+  remote: AdRemote | null;
   onShare: (adId: string) => void;
   onStartOver: (adId: string) => void;
   onOpenRun: (r: FastRun) => void;
@@ -1803,6 +2056,8 @@ function AdsView({
           ad={ad}
           busy={busy}
           ready={ready}
+          noExtension={noExtension}
+          remote={remote}
           onShare={onShare}
           onStartOver={onStartOver}
           onOpenRun={onOpenRun}
@@ -1940,6 +2195,8 @@ function AdTab({
   ad,
   busy,
   ready,
+  noExtension,
+  remote,
   onShare,
   onStartOver,
   onOpenRun,
@@ -1951,6 +2208,8 @@ function AdTab({
   ad: FastAd;
   busy: boolean;
   ready: boolean;
+  noExtension: boolean;
+  remote: AdRemote | null;
   onShare: (adId: string) => void;
   onStartOver: (adId: string) => void;
   onOpenRun: (r: FastRun) => void;
@@ -2140,7 +2399,7 @@ function AdTab({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            className="btn-primary min-w-[11rem]"
+            className={`${ready || !remote ? "btn-primary" : "btn-ghost"} min-w-[11rem]`}
             disabled={busy || !ready || finished}
             onClick={() => onShare(ad.id)}
           >
@@ -2148,21 +2407,57 @@ function AdTab({
               ? `Continuar (${nextCount})`
               : `Partilhar em ${nextCount} grupo${nextCount === 1 ? "" : "s"}`}
           </button>
+          {remote && (
+            <button
+              type="button"
+              className={ready ? "btn-ghost" : "btn-primary"}
+              title="Pede a um computador seu, com o Chrome aberto e a extensão Fast, para fazer esta partilha"
+              disabled={
+                busy || finished || remote.sending || !!remote.notice?.open
+              }
+              onClick={() => remote.onSend(ad.id)}
+            >
+              {remote.sending ? "A enviar…" : "Partilhar remotamente"}
+            </button>
+          )}
           <button
             type="button"
             className="btn-ghost"
-            disabled={busy || !run}
+            disabled={busy || !run || remote?.notice?.tone === "work"}
             onClick={() => onStartOver(ad.id)}
           >
             Nova execução
           </button>
-          {!ready && (
+          {!ready && !(remote && noExtension) && (
             <span className="text-xs text-amber-300">
               Ligue a extensão Fast e guarde o login desta conta (⚙ ao lado do
               nome) para o Fast entrar nela e partilhar.
             </span>
           )}
         </div>
+        {remote?.notice && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.02] px-4 py-3"
+          >
+            <span
+              className={`h-2.5 w-2.5 shrink-0 rounded-full ${REMOTE_DOT[remote.notice.tone]}`}
+              aria-hidden
+            />
+            <p className="min-w-0 flex-1 text-sm text-paper/70">
+              {remote.notice.text}
+            </p>
+            {remote.notice.open && (
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={remote.onCancel}
+              >
+                {remote.notice.tone === "work" ? "Parar" : "Cancelar"}
+              </button>
+            )}
+          </div>
+        )}
         <p className="text-xs text-paper/40">
           {ad.type === "car"
             ? "Um carro nunca vai para grupos de motas."
@@ -2895,6 +3190,20 @@ function ExtensionBar({
 }) {
   let dot = "bg-paper/30";
   let body: React.ReactNode;
+  // Num telemóvel não há nada para instalar: quem partilha é o computador.
+  if (ext.state === "missing" && isHandheld())
+    return (
+      <section className="card flex items-center gap-3 px-4 py-3">
+        <span
+          className={`h-2.5 w-2.5 shrink-0 rounded-full ${dot}`}
+          aria-hidden
+        />
+        <p className="min-w-0 flex-1 text-sm text-paper/70">
+          Neste aparelho não precisa da extensão: abra o anúncio e use
+          «Partilhar remotamente». Quem partilha é o computador.
+        </p>
+      </section>
+    );
   if (ext.state === "checking") body = "A procurar a extensão Fast…";
   else if (ext.state === "missing") {
     dot = "bg-rose-400";

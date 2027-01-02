@@ -4,7 +4,7 @@
 // grupos do lote; para cada um a extensão abre o anúncio, «Partilhar → Grupo»,
 // escolhe o grupo e publica, e devolve o resultado. Também lê a lista de grupos
 // da conta, procura grupos novos por palavra-chave e adere, e abre a página à
-// hora dos horários. Os cliques em cada página do Facebook estão em fb-page.js (o mesmo
+// hora dos horários ou quando há um pedido do telemóvel. Os cliques em cada página do Facebook estão em fb-page.js (o mesmo
 // da extensão «CoreMotors Partilhas», copiado por scripts/build-extension.mjs).
 //
 // Segurança:
@@ -53,6 +53,9 @@ async function fbUserId() {
 // ---------------------------------------------------------------------------
 
 let job = null;
+/** Até quando o Chrome conta como ocupado depois de um pedido (a pausa entre dois grupos). */
+let busyUntil = 0;
+const BUSY_AFTER_MS = 30_000;
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   handle(msg, sender).then(sendResponse, (err) =>
@@ -78,6 +81,8 @@ async function handle(msg, sender) {
         // Só os ids: que contas têm login ou sessão guardados (nunca os dados).
         logins: Object.keys(await savedLogins()),
         sessions: Object.keys(await savedSessions()),
+        // A meio de um trabalho (deste ou de outro site): um pedido remoto espera.
+        busy: !!job || Date.now() < busyUntil,
       },
     };
   }
@@ -86,11 +91,14 @@ async function handle(msg, sender) {
   if (msg.type === "forgetLogin") return { ok: true, result: await forgetLogin(msg.payload || {}) };
   // Os horários não usam o Facebook: respondem mesmo a meio de outro pedido.
   if (msg.type === "setSchedules") return { ok: true, result: await setSchedules(origin, msg.payload || {}) };
-  // O horário terminou: fecha o separador do backoffice que o tick abriu (só esse).
+  if (msg.type === "setRemote") return { ok: true, result: await setRemote(origin, msg.payload || {}) };
+  // O horário ou o pedido remoto terminou: fecha o separador do backoffice que
+  // o tick abriu (só esse).
   if (msg.type === "autoDone") {
     const { autoTabId } = await chrome.storage.local.get("autoTabId");
-    if (autoTabId !== sender.tab.id) return { ok: true, result: { closed: false } };
-    await chrome.storage.local.remove("autoTabId");
+    const remoteTabId = (await remoteTabs())[origin]?.tabId;
+    if (autoTabId !== sender.tab.id && remoteTabId !== sender.tab.id) return { ok: true, result: { closed: false } };
+    if (autoTabId === sender.tab.id) await chrome.storage.local.remove("autoTabId");
     setTimeout(() => chrome.tabs.remove(sender.tab.id).catch(() => {}), 1500);
     return { ok: true, result: { closed: true } };
   }
@@ -105,6 +113,7 @@ async function handle(msg, sender) {
     return { ok: false, error: "Pedido desconhecido." };
   } finally {
     job = null;
+    busyUntil = Date.now() + BUSY_AFTER_MS;
   }
 }
 
@@ -390,9 +399,17 @@ async function setSchedules(origin, { items }) {
 }
 
 async function tick() {
+  // Mesmo ocupado pergunta pelos pedidos: é também o sinal de «computador ligado».
+  const remote = await pingRemotes();
   if (job) return;
+  if (await openDueSchedule()) return; // um de cada vez: o resto na próxima volta
+  if (remote && Date.now() >= busyUntil) await openRemote(remote);
+}
+
+/** Abre a página do horário que está na hora; true se abriu. */
+async function openDueSchedule() {
   const { schedules, ranOn = {} } = await chrome.storage.local.get(["schedules", "ranOn"]);
-  if (!schedules || !(await allowedOrigins()).includes(schedules.origin)) return;
+  if (!schedules || !(await allowedOrigins()).includes(schedules.origin)) return false;
   const now = lisbonNow(new Date());
   for (const item of schedules.items || []) {
     if (!isDue(item, now, ranOn[item.id])) continue;
@@ -406,12 +423,89 @@ async function tick() {
       active: false,
     });
     await chrome.storage.local.set({ autoTabId: tab.id });
-    return; // um de cada vez: o próximo no minuto seguinte
+    return true;
   }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Partilhar remotamente
+// ---------------------------------------------------------------------------
+//
+// Do telemóvel, «Partilhar remotamente» deixa um pedido na base de dados do
+// site. A página Partilhas deste Chrome entrega à extensão (setRemote) o
+// endereço dessa base de dados e a chave deste Chrome; o tick pergunta se há
+// pedidos e, se houver, abre a página com ?remoto=<id>: é ela, com a sessão do
+// backoffice, que fica com o pedido e faz as partilhas. A chave só serve para
+// perguntar. Cada site (ex.: dois stands no mesmo Chrome) fica à parte.
+
+const REMOTE_RETRY_MS = 2 * 60_000;
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+async function setRemote(origin, { url, anonKey, key }) {
+  let base = null;
+  try {
+    const u = new URL(url);
+    if (u.protocol === "https:" || (u.protocol === "http:" && /^(localhost|127\.0\.0\.1)$/.test(u.hostname))) base = u.origin;
+  } catch {}
+  if (!base || typeof anonKey !== "string" || !anonKey || anonKey.length > 2000 || !UUID.test(key || ""))
+    throw new Error("Dados da partilha remota inválidos.");
+  const { remotes } = await chrome.storage.local.get("remotes");
+  await chrome.storage.local.set({ remotes: { ...(remotes || {}), [origin]: { url: base, anonKey, key } } });
+  return { saved: true };
+}
+
+/** Dá sinal de vida a cada site autorizado; devolve o primeiro pedido à espera, se houver. */
+async function pingRemotes() {
+  const { remotes } = await chrome.storage.local.get("remotes");
+  const allowed = await allowedOrigins();
+  const list = Object.entries(remotes || {}).filter(([origin]) => allowed.includes(origin));
+  const found = await Promise.all(
+    list.map(async ([origin, r]) => {
+      try {
+        const res = await fetch(`${r.url}/rest/v1/rpc/fb_fast_remote_ping`, {
+          method: "POST",
+          headers: { apikey: r.anonKey, "Content-Type": "application/json" },
+          body: JSON.stringify({ p_key: r.key }),
+          credentials: "omit",
+          signal: AbortSignal.timeout(15_000),
+        });
+        const id = res.ok ? await res.json() : null;
+        return UUID.test(id || "") ? { origin, id } : null;
+      } catch {
+        return null; // sem rede: pergunta outra vez na próxima volta
+      }
+    }),
+  );
+  return found.find(Boolean) || null;
+}
+
+/** Os separadores abertos para pedidos, por site (só até o Chrome fechar: depois os ids já são de outros). */
+async function remoteTabs() {
+  const { remoteTabs } = (await chrome.storage.session?.get("remoteTabs")) || {};
+  return remoteTabs || {};
+}
+
+async function openRemote({ origin, id }) {
+  const tabs = await remoteTabs();
+  const last = tabs[origin];
+  if (last) {
+    // Ainda aberto: está a trabalhar, ou parou no login do backoffice. Abrir
+    // mais um de cada vez enchia o Chrome de separadores.
+    const open = await chrome.tabs.get(last.tabId).then(() => true, () => false);
+    if (open) return;
+    if (last.id === id && Date.now() - last.at < REMOTE_RETRY_MS) return;
+  }
+  const tab = await chrome.tabs.create({
+    url: `${origin}/admin/partilhas/fast?remoto=${encodeURIComponent(id)}`,
+    active: false,
+  });
+  await chrome.storage.session.set({ remoteTabs: { ...tabs, [origin]: { tabId: tab.id, id, at: Date.now() } } });
 }
 
 if (chrome.alarms) {
-  chrome.alarms.create("cm-fast-tick", { periodInMinutes: 1 });
+  // De 30 em 30 segundos (os Chromes antigos arredondam para 1 minuto).
+  chrome.alarms.create("cm-fast-tick", { periodInMinutes: 0.5 });
   chrome.alarms.onAlarm.addListener((a) => {
     if (a.name === "cm-fast-tick") void tick();
   });

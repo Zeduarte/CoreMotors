@@ -256,6 +256,9 @@ grupos, execuções e horários). Só o próprio vê as suas contas (RLS).
    separador (o ZIP é gerado de `extension-fast/` no `predev`/`prebuild`) e
    autoriza o site no ícone dela. Ver
    [extension-fast/README.md](extension-fast/README.md).
+4. Para **Partilhar remotamente** (pedir do telemóvel e o computador fazer as
+   partilhas), corra também a `0065_partilhar_remotamente.sql`. Sem ela o botão
+   não aparece e o resto funciona na mesma.
 
 Os cliques no Facebook são feitos pela extensão no browser de cada um: o
 servidor nunca recebe palavras-passe nem sessões. A página tem de ficar aberta

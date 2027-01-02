@@ -396,9 +396,123 @@ await test('extensão Fast: mudar de conta repõe a sessão guardada e guarda a 
   assert.deepEqual(ext.store.sessions['111'].map((x) => x.value).sort(), ['111', 'sessaoA']);
 });
 
+// --- Partilhar remotamente ---------------------------------------------------
+
+const KEY = '77777777-7777-4777-8777-777777777777';
+const REQ = '12121212-1212-4212-8212-121212121212';
+
+/** A extensão com a base de dados de cada site imitada: `pending[url]` = o pedido à espera. */
+async function bootRemote(origins) {
+  const ext = await bootFast({ origins });
+  const calls = [];
+  const opened = [];
+  const closed = [];
+  const pending = {};
+  const session = {};
+  const tabs = new Set();
+  const c = ext.ctx.chrome;
+  c.storage.session = {
+    get: async (k) => (k in session ? { [k]: JSON.parse(JSON.stringify(session[k])) } : {}),
+    set: async (v) => Object.assign(session, JSON.parse(JSON.stringify(v))),
+  };
+  c.storage.local.remove = async (k) => delete ext.store[k];
+  c.tabs.create = async (o) => { opened.push(o); const id = 100 + opened.length; tabs.add(id); return { id }; };
+  c.tabs.get = async (id) => { if (!tabs.has(id)) throw new Error('no tab'); return { id }; };
+  c.tabs.remove = async (id) => { closed.push(id); tabs.delete(id); };
+  ext.ctx.AbortSignal = AbortSignal;
+  ext.ctx.fetch = async (url, init) => {
+    calls.push({ url, init });
+    const site = Object.keys(pending).find((u) => url.startsWith(u));
+    return { ok: true, json: async () => (site ? pending[site] : null) };
+  };
+  const tick = () => vm.runInNewContext('tick()', ext.ctx);
+  return { ...ext, calls, opened, closed, pending, tabs, tick };
+}
+
+await test('extensão Fast: pergunta se há pedidos do telemóvel e abre a página em segundo plano', async () => {
+  const site = 'https://coremotors.example';
+  const url = 'https://a.supabase.co';
+  const ext = await bootRemote([site]);
+  await ext.tick();
+  assert.equal(ext.calls.length, 0, 'sem chave não pergunta a ninguém');
+  assert.equal((await ext.send({ type: 'setRemote', payload: { url, anonKey: 'publica', key: KEY } }, site)).ok, true);
+  await ext.tick();
+  assert.equal(ext.calls[0].url, `${url}/rest/v1/rpc/fb_fast_remote_ping`);
+  assert.equal(ext.calls[0].init.headers.apikey, 'publica');
+  assert.deepEqual(JSON.parse(ext.calls[0].init.body), { p_key: KEY });
+  assert.equal(ext.opened.length, 0, 'nada pedido');
+
+  ext.pending[url] = REQ;
+  await ext.tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(ext.opened)), [{ url: `${site}/admin/partilhas/fast?remoto=${REQ}`, active: false }]);
+  await ext.tick();
+  assert.equal(ext.opened.length, 1, 'com o separador ainda aberto (ex.: no login) não abre outro');
+});
+
+await test('extensão Fast: no fim fecha só o separador que abriu para o pedido', async () => {
+  const site = 'https://coremotors.example';
+  const url = 'https://a.supabase.co';
+  const ext = await bootRemote([site]);
+  await ext.send({ type: 'setRemote', payload: { url, anonKey: 'publica', key: KEY } }, site);
+  assert.equal((await ext.send({ type: 'autoDone' }, site)).result.closed, false, 'o separador do utilizador fica');
+  ext.pending[url] = REQ;
+  await ext.tick();
+  // bootFast manda as mensagens do separador 1: passa a ser esse o que foi aberto.
+  const tabs = await ext.ctx.chrome.storage.session.get('remoteTabs');
+  tabs.remoteTabs[site].tabId = 1;
+  await ext.ctx.chrome.storage.session.set(tabs);
+  assert.equal((await ext.send({ type: 'autoDone' }, site)).result.closed, true);
+});
+
+await test('extensão Fast: os pedidos de cada site ficam à parte; um site desautorizado deixa de contar', async () => {
+  const a = 'https://coremotors.example';
+  const b = 'https://supermotas.example';
+  const ext = await bootRemote([a, b]);
+  await ext.send({ type: 'setRemote', payload: { url: 'https://a.supabase.co', anonKey: 'x', key: KEY } }, a);
+  await ext.send({ type: 'setRemote', payload: { url: 'https://b.supabase.co', anonKey: 'y', key: KEY } }, b);
+  ext.pending['https://b.supabase.co'] = REQ;
+  await ext.tick();
+  assert.equal(ext.calls.length, 2, 'dá sinal de vida nos dois');
+  assert.equal(ext.opened[0].url, `${b}/admin/partilhas/fast?remoto=${REQ}`);
+  ext.store.origins = [a];
+  ext.calls.length = 0;
+  await ext.tick();
+  assert.deepEqual(ext.calls.map((c) => c.url.slice(0, 21)), ['https://a.supabase.co']);
+});
+
+await test('extensão Fast: recusa chaves e endereços inválidos, e sem rede não faz nada', async () => {
+  const site = 'https://coremotors.example';
+  const ext = await bootRemote([site]);
+  for (const payload of [
+    { url: 'http://evil.example', anonKey: 'x', key: KEY },
+    { url: 'https://a.supabase.co', anonKey: 'x', key: 'curta' },
+    { url: 'lixo', anonKey: 'x', key: KEY },
+    { url: 'https://a.supabase.co', anonKey: '', key: KEY },
+  ])
+    assert.equal((await ext.send({ type: 'setRemote', payload }, site)).ok, false, JSON.stringify(payload));
+  await ext.send({ type: 'setRemote', payload: { url: 'https://a.supabase.co', anonKey: 'x', key: KEY } }, site);
+  ext.ctx.fetch = async () => { throw new Error('offline'); };
+  await ext.tick();
+  assert.equal(ext.opened.length, 0);
+});
+
+await test('extensão Fast: entre dois grupos de uma partilha o Chrome continua ocupado', async () => {
+  const site = 'https://coremotors.example';
+  const url = 'https://a.supabase.co';
+  const ext = await bootRemote([site]);
+  await ext.send({ type: 'setRemote', payload: { url, anonKey: 'x', key: KEY } }, site);
+  assert.equal((await ext.send({ type: 'hello' }, site)).result.busy, false);
+  await ext.send({ type: 'share', payload: { adUrl: 'https://evil.example/x', groupName: 'G' } }, site);
+  assert.equal((await ext.send({ type: 'hello' }, site)).result.busy, true);
+  ext.pending[url] = REQ;
+  await ext.tick();
+  assert.equal(ext.opened.length, 0, 'espera que a outra partilha acabe');
+});
+
 test('a ponte Fast usa mensagens próprias', async () => {
   const fast = await readFile('extension-fast/bridge.js', 'utf8');
   assert.match(fast, /coremotors-fast-page/);
+  assert.match(fast, /"setRemote"/);
   assert.doesNotMatch(fast, /coremotors-partilhas-page/);
   const manifest = JSON.parse(await readFile('extension-fast/manifest.json', 'utf8'));
   assert.equal(manifest.name, 'CoreMotors Partilhas Fast');
